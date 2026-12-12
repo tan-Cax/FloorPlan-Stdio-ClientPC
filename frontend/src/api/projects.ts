@@ -1,0 +1,151 @@
+import { http } from './http'
+import type { ApiResponse } from './auth'
+
+export interface ProjectSummary {
+  id: string
+  name: string
+  createdAt: number
+  updatedAt: number
+  thumbnailUrl: string | null
+  planWidth: number | null
+  planHeight: number | null
+  hasPlan: boolean
+  calibrated: boolean
+}
+
+export interface Calibration {
+  mode: string
+  p1: [number, number]
+  p2: [number, number]
+  realLengthMm: number
+  mmPerPx: number
+}
+
+export interface ProjectDetail {
+  id: string
+  name: string
+  createdAt: number
+  updatedAt: number
+  planUrl: string | null
+  thumbnailUrl: string | null
+  planWidth: number | null
+  planHeight: number | null
+  hasPlan: boolean
+  calibration: Calibration | null
+  revision: number
+}
+
+export interface AnnotationNode {
+  id: string
+  x: number
+  y: number
+}
+
+export interface AnnotationWall {
+  id: string
+  a: string
+  b: string
+  thicknessMm: number
+  heightMm: number
+  kind: string
+  isOblique: boolean
+}
+
+export interface AnnotationOpening {
+  id: string
+  wallId: string
+  kind: 'door' | 'window'
+  subtype?: string
+  offsetMm: number
+  widthMm: number
+  heightMm: number
+  sillMm: number
+  source?: string
+  sizeLocked?: boolean
+}
+
+export interface AnnotationMeta {
+  raw?: AnnotationData
+  correction?: unknown
+}
+
+export interface AnnotationData {
+  nodes: AnnotationNode[]
+  walls: AnnotationWall[]
+  openings: AnnotationOpening[]
+  meta?: AnnotationMeta
+}
+
+export async function listProjects(): Promise<ProjectSummary[]> {
+  const { data } = await http.get<ApiResponse<ProjectSummary[]>>('/projects')
+  return data.data
+}
+
+export async function createProject(name: string): Promise<ProjectDetail> {
+  const { data } = await http.post<ApiResponse<ProjectDetail>>('/projects', { name })
+  return data.data
+}
+
+export async function getProject(id: string): Promise<ProjectDetail> {
+  const { data } = await http.get<ApiResponse<ProjectDetail>>(`/projects/${id}`)
+  return data.data
+}
+
+export async function renameProject(id: string, name: string): Promise<ProjectDetail> {
+  const { data } = await http.patch<ApiResponse<ProjectDetail>>(`/projects/${id}`, { name })
+  return data.data
+}
+
+export async function deleteProject(id: string): Promise<void> {
+  await http.delete<ApiResponse<null>>(`/projects/${id}`)
+}
+
+export async function uploadPlan(id: string, file: File): Promise<ProjectDetail> {
+  const form = new FormData()
+  form.append('file', file)
+  const { data } = await http.post<ApiResponse<ProjectDetail>>(`/projects/${id}/plan`, form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+  return data.data
+}
+
+export async function saveCalibration(
+  id: string,
+  payload: { mode: string; p1: [number, number]; p2: [number, number]; realLengthMm: number },
+): Promise<ProjectDetail> {
+  const { data } = await http.put<ApiResponse<ProjectDetail>>(
+    `/projects/${id}/calibration`,
+    payload,
+  )
+  return data.data
+}
+
+export async function getAnnotation(id: string): Promise<AnnotationData> {
+  const { data } = await http.get<AnnotationData>(`/projects/${id}/annotation`)
+  return normalizeAnnotation(data)
+}
+
+export async function saveAnnotation(
+  id: string,
+  annotation: AnnotationData,
+): Promise<{ revision: number }> {
+  const { data } = await http.put<ApiResponse<{ revision: number }>>(
+    `/projects/${id}/annotation`,
+    JSON.stringify(annotation),
+    { headers: { 'Content-Type': 'application/json' } },
+  )
+  return data.data
+}
+
+export function emptyAnnotation(): AnnotationData {
+  return { nodes: [], walls: [], openings: [] }
+}
+
+function normalizeAnnotation(value: Partial<AnnotationData> | null | undefined): AnnotationData {
+  return {
+    nodes: Array.isArray(value?.nodes) ? value.nodes : [],
+    walls: Array.isArray(value?.walls) ? value.walls : [],
+    openings: Array.isArray(value?.openings) ? value.openings : [],
+    meta: value?.meta,
+  }
+}
