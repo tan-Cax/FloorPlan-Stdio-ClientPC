@@ -13,6 +13,8 @@ import com.example.clientpc.common.LocalApiException;
 import com.example.clientpc.project.Project;
 import com.example.clientpc.project.ProjectRepository;
 import com.example.clientpc.project.ProjectStorage;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -23,6 +25,8 @@ import java.util.UUID;
 
 @Service
 public class ProjectService implements ProjectUseCase {
+
+    private static final Logger log = LoggerFactory.getLogger(ProjectService.class);
 
     private final ProjectRepository projects;
     private final ProjectStorage storage;
@@ -45,6 +49,7 @@ public class ProjectService implements ProjectUseCase {
         String name = request.name().trim();
         String id = UUID.randomUUID().toString().replace("-", "");
         projects.insert(id, name, System.currentTimeMillis());
+        log.info("[Project] create projectId={} name={}", id, name);
         return detail(id);
     }
 
@@ -67,6 +72,7 @@ public class ProjectService implements ProjectUseCase {
         find(id);
         projects.delete(id);
         storage.deleteProject(id);
+        log.info("[Project] delete projectId={}", id);
     }
 
     @Override
@@ -84,6 +90,8 @@ public class ProjectService implements ProjectUseCase {
                 stored.thumbnailFile(),
                 System.currentTimeMillis()
         );
+        log.info("[Project] upload-plan projectId={} size={}x{} bytes={}",
+                id, stored.width(), stored.height(), file.getSize());
         return detail(id);
     }
 
@@ -117,6 +125,8 @@ public class ProjectService implements ProjectUseCase {
                 mmPerPx,
                 System.currentTimeMillis()
         );
+        log.info("[Project] save-calibration projectId={} realLengthMm={} mmPerPx={}",
+                id, request.realLengthMm(), mmPerPx);
         return detail(id);
     }
 
@@ -151,6 +161,8 @@ public class ProjectService implements ProjectUseCase {
 
         int revision = record.revision() + 1;
         projects.updateAnnotation(id, annotationJson, revision, System.currentTimeMillis());
+        log.info("[Project] save-annotation projectId={} revision={} bytes={}",
+                id, revision, annotationJson.length());
         return revision;
     }
 

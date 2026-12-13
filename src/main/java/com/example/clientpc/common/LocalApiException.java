@@ -19,8 +19,16 @@ public class LocalApiException extends RuntimeException {
         return new LocalApiException(HttpStatus.BAD_REQUEST, message);
     }
 
+    public static LocalApiException unauthorized(String message) {
+        return new LocalApiException(HttpStatus.UNAUTHORIZED, message);
+    }
+
     public static LocalApiException notFound(String message) {
         return new LocalApiException(HttpStatus.NOT_FOUND, message);
+    }
+
+    public static LocalApiException serviceUnavailable(String message) {
+        return new LocalApiException(HttpStatus.SERVICE_UNAVAILABLE, message);
     }
 
     public static LocalApiException payloadTooLarge(String message) {

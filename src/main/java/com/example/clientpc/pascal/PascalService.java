@@ -174,6 +174,11 @@ public class PascalService implements PascalUseCase {
             throw new LocalApiException(HttpStatus.INTERNAL_SERVER_ERROR, "Pascal 返回数据格式不正确");
         }
 
+        log.info("[Pascal] open-success projectId={} editor={} rooms={}",
+                projectId,
+                root.path("editorUrl").asText(),
+                root.path("validation").path("metrics").path("rooms").asInt(0));
+
         return new PascalOpenResult(
                 root.path("editorUrl").asText(),
                 projectId,

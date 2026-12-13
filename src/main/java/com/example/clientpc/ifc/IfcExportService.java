@@ -5,6 +5,8 @@ import com.example.clientpc.ifc.IfcExportUseCase;
 import com.example.clientpc.common.LocalApiException;
 import com.example.clientpc.project.Project;
 import com.example.clientpc.project.ProjectRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -14,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 @Service
 public class IfcExportService implements IfcExportUseCase {
 
+    private static final Logger log = LoggerFactory.getLogger(IfcExportService.class);
     private static final String IFC_CONTENT_TYPE = "application/x-step";
 
     private final ProjectRepository projects;
@@ -45,6 +48,8 @@ public class IfcExportService implements IfcExportUseCase {
         }
 
         String ifc = IfcModelBuilder.build(project.name(), project.id(), annotation);
+        log.info("[IFC] export projectId={} name={} bytes={}",
+                projectId, project.name(), ifc.length());
         return new IfcDocument(
                 safeFileName(project.name()),
                 IFC_CONTENT_TYPE,

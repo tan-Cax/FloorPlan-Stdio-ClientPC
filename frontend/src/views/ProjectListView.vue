@@ -6,6 +6,7 @@ import {
   createProject,
   deleteProject,
   listProjects,
+  publishProject,
   renameProject,
 } from '../api/projects'
 import type { ProjectSummary } from '../api/projects'
@@ -16,6 +17,8 @@ const router = useRouter()
 const projects = ref<ProjectSummary[]>([])
 const loading = ref(false)
 const error = ref('')
+const notice = ref('')
+const publishingId = ref('')
 const showCreate = ref(false)
 const newName = ref('')
 const creating = ref(false)
@@ -70,6 +73,24 @@ async function rename(project: ProjectSummary) {
   }
 }
 
+async function publish(project: ProjectSummary) {
+  if (!project.hasPlan) {
+    error.value = '请先上传户型图再发布'
+    return
+  }
+  publishingId.value = project.id
+  error.value = ''
+  notice.value = ''
+  try {
+    const published = await publishProject(project.id)
+    notice.value = `已发布到服务器：${published.name}`
+  } catch (e) {
+    error.value = errorMessage(e)
+  } finally {
+    publishingId.value = ''
+  }
+}
+
 async function remove(project: ProjectSummary) {
   if (!window.confirm(`确定删除项目「${project.name}」吗？本地户型图和标注都会删除。`)) {
     return
@@ -99,6 +120,7 @@ onMounted(load)
 
     <main class="content">
       <p v-if="error" class="alert error">{{ error }}</p>
+      <p v-if="notice" class="alert success">{{ notice }}</p>
 
       <div v-if="loading" class="loading">加载中...</div>
 
@@ -131,6 +153,14 @@ onMounted(load)
             <div class="card-actions">
               <button class="primary-button small" type="button" @click="open(project)">
                 {{ project.hasPlan ? '打开标注' : '上传户型图' }}
+              </button>
+              <button
+                class="text-button publish"
+                type="button"
+                :disabled="!project.hasPlan || publishingId === project.id"
+                @click="publish(project)"
+              >
+                {{ publishingId === project.id ? '发布中...' : '发布到服务器' }}
               </button>
               <button class="text-button" type="button" @click="rename(project)">重命名</button>
               <button class="text-button danger" type="button" @click="remove(project)">删除</button>
@@ -331,6 +361,16 @@ onMounted(load)
   color: #dc2626;
 }
 
+.text-button.publish {
+  color: #0f766e;
+  font-weight: 600;
+}
+
+.text-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .badge {
   display: inline-flex;
   padding: 3px 8px;
@@ -361,6 +401,12 @@ onMounted(load)
   background: #fef2f2;
   color: #b91c1c;
   border: 1px solid #fecaca;
+}
+
+.alert.success {
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
 }
 
 .modal-mask {

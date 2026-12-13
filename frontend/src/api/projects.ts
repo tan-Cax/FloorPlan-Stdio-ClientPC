@@ -89,6 +89,22 @@ export interface PascalOpenResult {
   slabCount: number
 }
 
+export interface PublishedProject {
+  id: string
+  clientProjectId: string
+  name: string
+  status: string
+  planUrl: string | null
+  thumbnailUrl: string | null
+  finalGlbUrl: string | null
+  planWidth: number | null
+  planHeight: number | null
+  revision: number
+  createdAt: number
+  updatedAt: number
+  publishedAt: number | null
+}
+
 export async function listProjects(): Promise<ProjectSummary[]> {
   const { data } = await http.get<ApiResponse<ProjectSummary[]>>('/projects')
   return data.data
@@ -189,6 +205,15 @@ export async function openInPascal(id: string): Promise<PascalOpenResult> {
     `/projects/${id}/pascal/open`,
     {},
     { timeout: 330000 },
+  )
+  return data.data
+}
+
+export async function publishProject(id: string): Promise<PublishedProject> {
+  const { data } = await http.post<ApiResponse<PublishedProject>>(
+    `/projects/${id}/publish`,
+    {},
+    { timeout: 120000 },
   )
   return data.data
 }
