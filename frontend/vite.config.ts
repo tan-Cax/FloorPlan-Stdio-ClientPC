@@ -13,7 +13,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: '../clientpc-app/src/main/resources/static',
+    outDir: '../src/main/resources/static',
     emptyOutDir: true,
   },
 })
