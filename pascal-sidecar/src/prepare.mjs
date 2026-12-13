@@ -9,10 +9,14 @@ import { parseArgs } from 'node:util';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/client/stdio';
 import { convertIfcToPascalWithReport } from '@pascal-app/ifc-converter';
+import { validateScene } from './validate-scene.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const sidecarRoot = path.resolve(__dirname, '..');
 const require = createRequire(import.meta.url);
+
+// Bump this whenever the IFC/Pascal mapping changes so old projects are not reused.
+const MODEL_VERSION = 'ifc-v3-pascal-npm-1.1.6';
 
 function assertNodeVersion() {
   const [major, minor, patch] = process.versions.node.split('.').map(Number);
@@ -155,6 +159,7 @@ async function main() {
   const { values } = parseArgs({
     options: {
       ifc: { type: 'string' },
+      annotation: { type: 'string' },
       out: { type: 'string' },
       'project-id': { type: 'string' },
       'project-name': { type: 'string' },
@@ -163,13 +168,21 @@ async function main() {
     },
   });
 
-  for (const key of ['ifc', 'out', 'project-id', 'project-name', 'pascal-home']) {
+  for (const key of [
+    'ifc',
+    'annotation',
+    'out',
+    'project-id',
+    'project-name',
+    'pascal-home',
+  ]) {
     if (!values[key]) {
       throw new Error(`缺少参数 --${key}`);
     }
   }
 
   const ifcFile = path.resolve(values.ifc);
+  const annotationFile = path.resolve(values.annotation);
   const sceneFile = path.resolve(values.out);
   const pascalHome = path.resolve(values['pascal-home']);
   const clientProjectId = values['project-id'];
@@ -199,13 +212,39 @@ async function main() {
   const { scene, report } = converted;
 
   const sceneJson = JSON.stringify(scene, null, 2);
-  const sceneHash = createHash('sha256').update(sceneJson).digest('hex').slice(0, 8);
-  const pascalProjectId = `fps-${clientProjectId}-${sceneHash}`;
+  const projectHash = createHash('sha256')
+    .update(MODEL_VERSION)
+    .update(fs.readFileSync(annotationFile))
+    .digest('hex')
+    .slice(0, 8);
+  const pascalProjectId = `fps-${clientProjectId}-${projectHash}`;
 
   fs.writeFileSync(sceneFile, sceneJson, 'utf8');
   const types = {};
   for (const node of Object.values(scene.nodes)) {
     types[node.type] = (types[node.type] ?? 0) + 1;
+  }
+
+  const annotation = JSON.parse(fs.readFileSync(annotationFile, 'utf8'));
+  const validation = validateScene(annotation, scene);
+  log(
+    `校验：${validation.ok ? '通过' : '失败'}，房间 ${validation.metrics.rooms}，`
+      + `墙 ${validation.metrics.pascalWalls}/${validation.metrics.annotationWalls}，`
+      + `最大偏差 ${Math.max(
+        validation.metrics.maxAnnotationDeviationMm,
+        validation.metrics.maxSceneDeviationMm,
+      )} mm`,
+  );
+
+  if (!validation.ok) {
+    process.stdout.write(
+      `${JSON.stringify({
+        success: false,
+        message: 'Pascal 场景校验未通过',
+        validation,
+      })}\n`,
+    );
+    process.exit(2);
   }
 
   log(`写入场景：${sceneFile}`);
@@ -217,6 +256,7 @@ async function main() {
   const editorUrl = `${state.url.replace(/\/$/, '')}/project/${encodeURIComponent(pascalProjectId)}`;
 
   const result = {
+    success: true,
     editorUrl,
     pascalProjectId,
     clientProjectId,
@@ -226,6 +266,7 @@ async function main() {
     doorCount: types.door ?? 0,
     windowCount: types.window ?? 0,
     slabCount: types.slab ?? 0,
+    validation,
     conversionReport: report,
   };
   process.stdout.write(`${JSON.stringify(result)}\n`);

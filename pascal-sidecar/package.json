@@ -6,7 +6,8 @@
   "description": "Local IFC -> Pascal scene bridge for clientPC",
   "scripts": {
     "postinstall": "node scripts/fix-esm-imports.mjs",
-    "prepare-scene": "node src/prepare.mjs"
+    "prepare-scene": "node src/prepare.mjs",
+    "test": "node --test src/validate-scene.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "2.4.0",
