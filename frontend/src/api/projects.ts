@@ -77,6 +77,18 @@ export interface AnnotationData {
   meta?: AnnotationMeta
 }
 
+export interface PascalOpenResult {
+  editorUrl: string
+  clientProjectId: string
+  pascalProjectId: string
+  sceneFile: string
+  nodeCount: number
+  wallCount: number
+  doorCount: number
+  windowCount: number
+  slabCount: number
+}
+
 export async function listProjects(): Promise<ProjectSummary[]> {
   const { data } = await http.get<ApiResponse<ProjectSummary[]>>('/projects')
   return data.data
@@ -170,6 +182,15 @@ export async function downloadIfc(id: string, fallbackName: string): Promise<voi
     }
     throw error
   }
+}
+
+export async function openInPascal(id: string): Promise<PascalOpenResult> {
+  const { data } = await http.post<ApiResponse<PascalOpenResult>>(
+    `/projects/${id}/pascal/open`,
+    {},
+    { timeout: 330000 },
+  )
+  return data.data
 }
 
 function sanitizeFileName(name: string): string {

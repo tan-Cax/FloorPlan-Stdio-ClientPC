@@ -8,6 +8,7 @@ import {
   emptyAnnotation,
   getAnnotation,
   getProject,
+  openInPascal,
   saveAnnotation,
   saveCalibration,
   uploadPlan,
@@ -39,6 +40,7 @@ const annotation = ref<AnnotationData>(emptyAnnotation())
 const loading = ref(true)
 const uploading = ref(false)
 const exportingIfc = ref(false)
+const openingPascal = ref(false)
 const error = ref('')
 
 const mode = ref<Mode>('select')
@@ -1333,6 +1335,42 @@ async function exportIfc() {
   }
 }
 
+async function openPascal() {
+  if (!project.value || openingPascal.value) {
+    return
+  }
+  if (!annotation.value.walls.length) {
+    error.value = '请先绘制墙体再打开 Pascal'
+    return
+  }
+
+  const popup = window.open('about:blank', '_blank')
+  if (!popup) {
+    error.value = '浏览器拦截了新窗口，请允许本页弹窗后重试'
+    return
+  }
+
+  openingPascal.value = true
+  try {
+    if (saveState.value !== 'saved') {
+      await saveNow()
+      if (saveState.value === 'error') {
+        popup.close()
+        return
+      }
+    }
+    const result = await openInPascal(projectId.value)
+    error.value = ''
+    popup.opener = null
+    popup.location.replace(result.editorUrl)
+  } catch (e) {
+    popup.close()
+    error.value = errorMessage(e)
+  } finally {
+    openingPascal.value = false
+  }
+}
+
 function onKeyDown(event: KeyboardEvent) {
   const target = event.target as HTMLElement | null
   if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
@@ -1591,6 +1629,15 @@ function clamp(value: number, min: number, max: number): number {
           @click="exportIfc"
         >
           {{ exportingIfc ? '生成中...' : '导出 IFC' }}
+        </button>
+        <button
+          class="pascal-button"
+          type="button"
+          :disabled="!project?.hasPlan || !annotation.walls.length || openingPascal"
+          title="把当前 IFC 转换为 Pascal 场景并打开本地 3D 编辑器"
+          @click="openPascal"
+        >
+          {{ openingPascal ? '启动中...' : 'Pascal 建模' }}
         </button>
         <button class="save-button" type="button" :disabled="!project?.hasPlan || saveState === 'saving'" @click="saveNow">
           保存
@@ -2427,6 +2474,26 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 .ifc-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pascal-button {
+  border: 1px solid rgba(196, 181, 253, 0.5);
+  background: rgba(109, 40, 217, 0.38);
+  color: #ddd6fe;
+  border-radius: 7px;
+  padding: 6px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pascal-button:hover {
+  background: rgba(109, 40, 217, 0.58);
+}
+
+.pascal-button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }

@@ -1,0 +1,21 @@
+{
+  "name": "clientpc-pascal-sidecar",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local IFC -> Pascal scene bridge for clientPC",
+  "scripts": {
+    "postinstall": "node scripts/fix-esm-imports.mjs",
+    "prepare-scene": "node src/prepare.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@pascal-app/cli": "1.1.6",
+    "@pascal-app/core": "1.1.6",
+    "@pascal-app/ifc-converter": "1.1.6",
+    "@pascal-app/mcp": "1.1.6"
+  },
+  "engines": {
+    "node": "^22.23.4 || ^24.22.1 || >=26.12.1"
+  }
+}

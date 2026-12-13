@@ -101,6 +101,10 @@ public class ProjectStorage {
         return path;
     }
 
+    public Path projectDirectory(String projectId) {
+        return projectDir(projectId);
+    }
+
     public void deleteProject(String projectId) {
         Path dir = projectDir(projectId);
         if (!Files.exists(dir)) {
