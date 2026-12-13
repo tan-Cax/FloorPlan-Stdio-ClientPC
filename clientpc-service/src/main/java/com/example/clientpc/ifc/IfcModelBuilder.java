@@ -191,19 +191,21 @@ public final class IfcModelBuilder {
         double dirX = dx / lengthMm;
         double dirY = -dy / lengthMm;
 
-        String start = point3(metres(a.xMm()), metresY(a.yMm()), 0.0);
+        // Pascal 转换器（含 npm 1.1.6）把矩形墙轮廓视为以放置原点为中心。
+        // 因此把 IfcWall 放在墙中点，而不是起点；轮廓保持以原点为中心。
+        double midXMm = (a.xMm() + b.xMm()) / 2.0;
+        double midYMm = (a.yMm() + b.yMm()) / 2.0;
+        String center = point3(metres(midXMm), metresY(midYMm), 0.0);
         String direction = direction3(dirX, dirY, 0.0);
         String wallAxis = add(
-                "IFCAXIS2PLACEMENT3D(" + start + "," + zDir + "," + direction + ")"
+                "IFCAXIS2PLACEMENT3D(" + center + "," + zDir + "," + direction + ")"
         );
         String placement = add(
                 "IFCLOCALPLACEMENT(" + storeyPlacement + "," + wallAxis + ")"
         );
 
-        String profilePosition = add("IFCAXIS2PLACEMENT2D("
-                + point2(lengthM / 2.0, 0.0) + "," + xDir2 + ")");
         String profile = add("IFCRECTANGLEPROFILEDEF(.AREA.,$,"
-                + profilePosition + "," + IfcStep.num(lengthM) + ","
+                + identityAxis2 + "," + IfcStep.num(lengthM) + ","
                 + IfcStep.num(metres(wall.thicknessMm())) + ")");
         String solid = add("IFCEXTRUDEDAREASOLID("
                 + profile + "," + identityAxis3 + "," + zDir + ","
@@ -241,8 +243,10 @@ public final class IfcModelBuilder {
         double offsetMm = Math.max(0.0, opening.offsetMm());
         double sillMm = Math.max(0.0, opening.sillMm());
 
+        double wallLengthMm = wall.lengthMm(nodeById);
+        double openingCenterMm = offsetMm + widthMm / 2.0 - wallLengthMm / 2.0;
         String openingAxis = add("IFCAXIS2PLACEMENT3D("
-                + point3(metres(offsetMm + widthMm / 2.0), 0.0, metres(sillMm))
+                + point3(metres(openingCenterMm), 0.0, metres(sillMm))
                 + "," + zDir + "," + xDir + ")");
         String openingPlacement = add(
                 "IFCLOCALPLACEMENT(" + wallPlacement + "," + openingAxis + ")"

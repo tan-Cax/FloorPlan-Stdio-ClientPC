@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -95,24 +96,6 @@ async function seedProject(sceneFile, pascalHome, pascalProjectId, projectName) 
         throw new Error(`Pascal 创建项目失败：${message}`);
       }
     }
-
-    const saved = await client.callTool({
-      name: 'save_scene',
-      arguments: {
-        projectId: pascalProjectId,
-        name: projectName,
-        saveMode: 'checkpoint',
-        includeCurrentScene: true,
-        replace: true,
-      },
-    });
-    if (saved.isError) {
-      const message = saved.content
-        ?.filter((item) => item.type === 'text')
-        .map((item) => item.text)
-        .join('\n') ?? '';
-      throw new Error(`Pascal MCP 保存场景失败：${message}`);
-    }
   } finally {
     await client.close().catch(() => {});
   }
@@ -191,7 +174,6 @@ async function main() {
   const pascalHome = path.resolve(values['pascal-home']);
   const clientProjectId = values['project-id'];
   const projectName = values['project-name'];
-  const pascalProjectId = `fps-${clientProjectId}`;
 
   fs.mkdirSync(path.dirname(sceneFile), { recursive: true });
   fs.mkdirSync(pascalHome, { recursive: true });
@@ -216,13 +198,18 @@ async function main() {
   }
   const { scene, report } = converted;
 
-  fs.writeFileSync(sceneFile, JSON.stringify(scene, null, 2), 'utf8');
+  const sceneJson = JSON.stringify(scene, null, 2);
+  const sceneHash = createHash('sha256').update(sceneJson).digest('hex').slice(0, 8);
+  const pascalProjectId = `fps-${clientProjectId}-${sceneHash}`;
+
+  fs.writeFileSync(sceneFile, sceneJson, 'utf8');
   const types = {};
   for (const node of Object.values(scene.nodes)) {
     types[node.type] = (types[node.type] ?? 0) + 1;
   }
 
   log(`写入场景：${sceneFile}`);
+  log(`Pascal 项目：${pascalProjectId}`);
   await seedProject(sceneFile, pascalHome, pascalProjectId, projectName);
 
   const runtimePath = values.runtime ? path.resolve(values.runtime) : null;
