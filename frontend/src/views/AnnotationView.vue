@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import Konva from 'konva'
 import TopBar from '../components/TopBar.vue'
 import {
+  downloadIfc,
   emptyAnnotation,
   getAnnotation,
   getProject,
@@ -37,6 +38,7 @@ const project = ref<ProjectDetail | null>(null)
 const annotation = ref<AnnotationData>(emptyAnnotation())
 const loading = ref(true)
 const uploading = ref(false)
+const exportingIfc = ref(false)
 const error = ref('')
 
 const mode = ref<Mode>('select')
@@ -67,7 +69,7 @@ const hoverSnapNodeId = ref<string | null>(null)
 const history = ref<string[]>([])
 const historyIndex = ref(-1)
 let saveTimer: number | undefined
-let saving = false
+let savePromise: Promise<void> | null = null
 
 const stageContainer = ref<HTMLDivElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -1274,27 +1276,60 @@ function scheduleSave() {
   }, 1200)
 }
 
-async function saveNow() {
-  if (!project.value?.hasPlan || saving) {
-    return
+function saveNow(): Promise<void> {
+  if (!project.value?.hasPlan) {
+    return Promise.resolve()
   }
-  saving = true
+  if (savePromise) {
+    return savePromise
+  }
+
   saveState.value = 'saving'
   if (saveTimer) {
     window.clearTimeout(saveTimer)
     saveTimer = undefined
   }
 
+  savePromise = (async () => {
+    try {
+      const result = await saveAnnotation(projectId.value, annotation.value)
+      project.value!.revision = result.revision
+      saveState.value = 'saved'
+      error.value = ''
+    } catch (e) {
+      saveState.value = 'error'
+      error.value = errorMessage(e)
+    } finally {
+      savePromise = null
+    }
+  })()
+
+  return savePromise
+}
+
+async function exportIfc() {
+  if (!project.value || exportingIfc.value) {
+    return
+  }
+  if (!annotation.value.walls.length) {
+    error.value = '请先绘制墙体再导出 IFC'
+    return
+  }
+
+  exportingIfc.value = true
   try {
-    const result = await saveAnnotation(projectId.value, annotation.value)
-    project.value.revision = result.revision
-    saveState.value = 'saved'
+    if (saveState.value !== 'saved') {
+      await saveNow()
+      if (saveState.value === 'error') {
+        return
+      }
+    }
+    await downloadIfc(projectId.value, project.value.name)
     error.value = ''
   } catch (e) {
-    saveState.value = 'error'
     error.value = errorMessage(e)
   } finally {
-    saving = false
+    exportingIfc.value = false
   }
 }
 
@@ -1547,6 +1582,15 @@ function clamp(value: number, min: number, max: number): number {
           @click="runCorrection"
         >
           检查并修正
+        </button>
+        <button
+          class="ifc-button"
+          type="button"
+          :disabled="!project?.hasPlan || !annotation.walls.length || exportingIfc"
+          title="根据当前墙体、门窗标注生成 IFC4 建筑模型"
+          @click="exportIfc"
+        >
+          {{ exportingIfc ? '生成中...' : '导出 IFC' }}
         </button>
         <button class="save-button" type="button" :disabled="!project?.hasPlan || saveState === 'saving'" @click="saveNow">
           保存
@@ -2363,6 +2407,26 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 .correct-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ifc-button {
+  border: 1px solid rgba(45, 212, 191, 0.45);
+  background: rgba(13, 148, 136, 0.3);
+  color: #99f6e4;
+  border-radius: 7px;
+  padding: 6px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ifc-button:hover {
+  background: rgba(13, 148, 136, 0.5);
+}
+
+.ifc-button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }

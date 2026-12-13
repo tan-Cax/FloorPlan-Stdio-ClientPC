@@ -1,5 +1,7 @@
 package com.example.clientpc.web;
 
+import com.example.clientpc.api.ifc.IfcDocument;
+import com.example.clientpc.api.ifc.IfcExportUseCase;
 import com.example.clientpc.api.project.CalibrationRequest;
 import com.example.clientpc.api.project.CreateProjectRequest;
 import com.example.clientpc.api.project.ProjectDetailResponse;
@@ -12,6 +14,8 @@ import jakarta.validation.Valid;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -36,9 +40,11 @@ import java.util.Map;
 public class ProjectController {
 
     private final ProjectUseCase projects;
+    private final IfcExportUseCase ifcExport;
 
-    public ProjectController(ProjectUseCase projects) {
+    public ProjectController(ProjectUseCase projects, IfcExportUseCase ifcExport) {
         this.projects = projects;
+        this.ifcExport = ifcExport;
     }
 
     @GetMapping
@@ -115,6 +121,20 @@ public class ProjectController {
         String annotationJson = new String(body, StandardCharsets.UTF_8);
         int revision = projects.saveAnnotation(id, annotationJson);
         return ApiResponse.ok("标注已保存", Map.of("revision", revision));
+    }
+
+    @GetMapping("/{id}/ifc")
+    public ResponseEntity<byte[]> exportIfc(@PathVariable String id) {
+        IfcDocument document = ifcExport.export(id);
+        ContentDisposition disposition = ContentDisposition.attachment()
+                .filename(document.fileName(), StandardCharsets.UTF_8)
+                .build();
+
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(document.contentType()))
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
+                .cacheControl(CacheControl.noStore())
+                .body(document.content());
     }
 
     private ResponseEntity<Resource> image(StoredFile file) {

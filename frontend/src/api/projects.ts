@@ -1,3 +1,4 @@
+import axios from 'axios'
 import { http } from './http'
 import type { ApiResponse } from './auth'
 
@@ -135,6 +136,45 @@ export async function saveAnnotation(
     { headers: { 'Content-Type': 'application/json' } },
   )
   return data.data
+}
+
+export async function downloadIfc(id: string, fallbackName: string): Promise<void> {
+  try {
+    const response = await http.get<Blob>(`/projects/${id}/ifc`, {
+      responseType: 'blob',
+      timeout: 60000,
+    })
+    const blob = response.data instanceof Blob
+      ? response.data
+      : new Blob([response.data], { type: 'application/x-step' })
+    const safeName = sanitizeFileName(fallbackName)
+    const fileName = safeName.toLowerCase().endsWith('.ifc') ? safeName : `${safeName}.ifc`
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = fileName
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (error) {
+    if (axios.isAxiosError(error) && error.response?.data instanceof Blob) {
+      let message = '导出 IFC 失败'
+      try {
+        const parsed = JSON.parse(await error.response.data.text()) as { message?: string }
+        message = parsed.message || message
+      } catch {
+        // Keep the generic message when the error body is not JSON.
+      }
+      throw new Error(message)
+    }
+    throw error
+  }
+}
+
+function sanitizeFileName(name: string): string {
+  const safe = name.replace(/[\\/:*?"<>|\r\n]/g, '_').trim()
+  return safe || 'FloorPlan'
 }
 
 export function emptyAnnotation(): AnnotationData {
