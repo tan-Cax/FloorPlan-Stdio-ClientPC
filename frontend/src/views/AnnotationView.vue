@@ -65,6 +65,7 @@ const selectedWallIds = ref<string[]>([])
 const selectedOpeningId = ref<string | null>(null)
 const selectedRoomId = ref<string | null>(null)
 const roomDraft = ref<RoomPoint[]>([])
+const roomDraftRedo = ref<RoomPoint[]>([])
 const openingStart = ref<{ wallId: string; offsetMm: number } | null>(null)
 const doorWidthMm = ref(900)
 const doorHeightMm = ref(2100)
@@ -122,6 +123,16 @@ const selectedOpening = computed(
 const rooms = computed(() => annotation.value.rooms ?? [])
 const selectedRoom = computed(
   () => rooms.value.find((room) => room.id === selectedRoomId.value) ?? null,
+)
+const canUndo = computed(
+  () =>
+    (mode.value === 'room' && roomDraft.value.length > 0) ||
+    historyIndex.value > 0,
+)
+const canRedo = computed(() =>
+  mode.value === 'room'
+    ? roomDraftRedo.value.length > 0
+    : historyIndex.value < history.value.length - 1,
 )
 
 watch(
@@ -1171,6 +1182,7 @@ function setMode(next: Mode) {
   selectedOpeningId.value = null
   selectedRoomId.value = null
   roomDraft.value = []
+  roomDraftRedo.value = []
   activeGuides.value = []
   guideSnap.value = null
   openingStart.value = null
@@ -1445,6 +1457,7 @@ function addRoomPoint(mm: Point2D) {
     return
   }
   roomDraft.value = [...roomDraft.value, point]
+  roomDraftRedo.value = []
   error.value = ''
   renderOverlay()
 }
@@ -1485,7 +1498,7 @@ function closeManualRoom() {
   selectedWallIds.value = []
   selectedOpeningId.value = null
   openingStart.value = null
-  roomDraft.value = []
+  resetRoomDraft()
   mode.value = 'select'
   error.value = ''
   updateStageDraggable()
@@ -1493,8 +1506,13 @@ function closeManualRoom() {
   notifyAfterSave(commit(true), `手动房间「${room.name}」已保存`)
 }
 
-function cancelRoomDraft() {
+function resetRoomDraft() {
   roomDraft.value = []
+  roomDraftRedo.value = []
+}
+
+function cancelRoomDraft() {
+  resetRoomDraft()
   error.value = ''
   renderOverlay()
 }
@@ -1592,7 +1610,7 @@ function restoreRaw() {
   selectedWallIds.value = []
   selectedOpeningId.value = null
   selectedRoomId.value = null
-  roomDraft.value = []
+  resetRoomDraft()
   openingStart.value = null
   lastNodeId = null
   chainStartNodeId = null
@@ -1659,7 +1677,7 @@ async function handleFileChange(event: Event) {
     selectedWallIds.value = []
     selectedOpeningId.value = null
     selectedRoomId.value = null
-    roomDraft.value = []
+    resetRoomDraft()
     openingStart.value = null
     correctionReport.value = null
     lastNodeId = null
@@ -1698,6 +1716,15 @@ function commit(immediate = false): Promise<void> | null {
 }
 
 function undo() {
+  // 房间角点标注过程中，Ctrl+Z / 撤销按钮优先撤销上一个已点角点。
+  if (mode.value === 'room' && roomDraft.value.length > 0) {
+    const removed = roomDraft.value[roomDraft.value.length - 1]
+    roomDraft.value = roomDraft.value.slice(0, -1)
+    roomDraftRedo.value = [...roomDraftRedo.value, removed]
+    error.value = ''
+    renderOverlay()
+    return
+  }
   if (historyIndex.value <= 0) {
     return
   }
@@ -1706,6 +1733,18 @@ function undo() {
 }
 
 function redo() {
+  // 房间角点标注过程中，Ctrl+Y / 重做按钮恢复刚撤销的角点。
+  if (mode.value === 'room') {
+    if (!roomDraftRedo.value.length) {
+      return
+    }
+    const restored = roomDraftRedo.value[roomDraftRedo.value.length - 1]
+    roomDraftRedo.value = roomDraftRedo.value.slice(0, -1)
+    roomDraft.value = [...roomDraft.value, restored]
+    error.value = ''
+    renderOverlay()
+    return
+  }
   if (historyIndex.value >= history.value.length - 1) {
     return
   }
@@ -1718,7 +1757,7 @@ function applySnapshot(snapshot: string) {
   selectedWallIds.value = []
   selectedOpeningId.value = null
   selectedRoomId.value = null
-  roomDraft.value = []
+  resetRoomDraft()
   openingStart.value = null
   lastNodeId = null
   chainStartNodeId = null
@@ -2000,7 +2039,7 @@ function onKeyDown(event: KeyboardEvent) {
     lastNodeId = null
     chainStartNodeId = null
     calibrationDraft.value = null
-    roomDraft.value = []
+    resetRoomDraft()
     renderOverlay()
   }
 }
@@ -2418,8 +2457,8 @@ function clamp(value: number, min: number, max: number): number {
           </div>
 
           <div class="undo-row">
-            <button type="button" :disabled="historyIndex <= 0" @click="undo">撤销</button>
-            <button type="button" :disabled="historyIndex >= history.length - 1" @click="redo">重做</button>
+            <button type="button" :disabled="!canUndo" @click="undo">撤销</button>
+            <button type="button" :disabled="!canRedo" @click="redo">重做</button>
             <button type="button" @click="zoomBy(1.15)">放大</button>
             <button type="button" @click="zoomBy(0.87)">缩小</button>
           </div>
@@ -2776,7 +2815,7 @@ function clamp(value: number, min: number, max: number): number {
           <p v-if="mode === 'wall'">连续点击画墙，双击或 Esc 结束，Enter 闭合回起点。鼠标靠近已有节点会高亮并优先吸附；光标落在任意墙体中心线或其延长线上都会显示橙色辅助线，靠近两条辅助线交点时自动吸附对齐。</p>
           <p v-else-if="mode === 'door' || mode === 'window'">先设置门窗尺寸，再点击墙体选择起点，然后选择向 A 端或 B 端延伸。</p>
           <p v-else-if="mode === 'calibrate'">点击图上两点，输入真实距离后保存。</p>
-          <p v-else-if="mode === 'room'">依次点击房间各角点，靠近墙体会自动吸附节点；双击或 Enter 完成，Esc 取消。房间至少 3 个点、面积不小于 2㎡。完成或改名后会立即保存手动房间。</p>
+          <p v-else-if="mode === 'room'">依次点击房间各角点，靠近墙体会自动吸附节点；Ctrl+Z 撤销上一个角点，Ctrl+Y 恢复角点；双击或 Enter 完成，Esc 取消。房间至少 3 个点、面积不小于 2㎡。完成或改名后会立即保存手动房间。</p>
           <p v-else>选择墙体、门窗或房间可修改；Ctrl/Shift+点击可多选墙体；滚轮缩放，选择模式下拖动平移。光标落在任意墙体中心线或其延长线上都会显示橙色辅助线。</p>
           <p>定标保存后会自动执行一轮修正：焊接、对齐、10° 角度吸附、缝隙闭合、V01-V11 校验。</p>
           <p>快捷键：Ctrl+A 全选墙体，Delete 删除选中，Ctrl+Z 撤销，Ctrl+Shift+Z / Ctrl+Y 重做，Ctrl+S 保存；输入框聚焦时也可直接使用 Ctrl+Z / Ctrl+Y / Ctrl+S。</p>
