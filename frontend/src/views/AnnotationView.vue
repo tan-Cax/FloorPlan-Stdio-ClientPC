@@ -87,11 +87,14 @@ const cursorText = ref('')
 const hoverSnapNodeId = ref<string | null>(null)
 const activeGuides = ref<GuideCandidate[]>([])
 const guideSnap = ref<Point2D | null>(null)
+const notice = ref('')
 
 const history = ref<string[]>([])
 const historyIndex = ref(-1)
 let saveTimer: number | undefined
 let savePromise: Promise<void> | null = null
+let saveQueued = false
+let noticeTimer: number | undefined
 
 const stageContainer = ref<HTMLDivElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -173,13 +176,21 @@ const modeLabel = computed(() => {
 onMounted(() => {
   // 捕获阶段处理，避免浏览器默认 Ctrl+A / Delete 抢先
   window.addEventListener('keydown', onKeyDown, true)
+  window.addEventListener('pagehide', flushPendingSave)
   void load()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeyDown, true)
-  if (saveTimer) {
+  window.removeEventListener('pagehide', flushPendingSave)
+  if (saveTimer !== undefined) {
     window.clearTimeout(saveTimer)
+    saveTimer = undefined
+    void saveNow()
+  }
+  if (noticeTimer) {
+    window.clearTimeout(noticeTimer)
+    noticeTimer = undefined
   }
   destroyStage()
 })
@@ -386,11 +397,15 @@ function updateStageDraggable() {
   stage?.draggable(mode.value === 'select')
 }
 
-function onStageClick() {
+function blurActiveField() {
   const active = document.activeElement as HTMLElement | null
   if (active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) {
     active.blur()
   }
+}
+
+function onStageClick() {
+  blurActiveField()
   const point = getPointerImagePoint()
   if (!point) {
     return
@@ -482,6 +497,7 @@ function addWallPoint(mm: Point2D) {
     lastNodeId = node.id
     chainStartNodeId = node.id
     renderAll()
+    commit()
     return
   }
   if (!chainStartNodeId) {
@@ -715,6 +731,7 @@ function renderRooms() {
       if (mode.value !== 'select') {
         return
       }
+      blurActiveField()
       selectedRoomId.value = room.id
       selectedWallIds.value = []
       selectedOpeningId.value = null
@@ -789,7 +806,7 @@ function renderWalls() {
       if (mode.value !== 'select') {
         return
       }
-
+      blurActiveField()
       selectedOpeningId.value = null
       openingStart.value = null
       const mouse = event.evt as MouseEvent
@@ -843,6 +860,7 @@ function renderWalls() {
         if (mode.value !== 'select') {
           return
         }
+        blurActiveField()
         selectedOpeningId.value = opening.id
         selectedWallIds.value = []
         renderAll()
@@ -1472,13 +1490,17 @@ function closeManualRoom() {
   error.value = ''
   updateStageDraggable()
   renderAll()
-  commit()
+  notifyAfterSave(commit(true), `手动房间「${room.name}」已保存`)
 }
 
 function cancelRoomDraft() {
   roomDraft.value = []
   error.value = ''
   renderOverlay()
+}
+
+function onRoomNameEnter(event: KeyboardEvent) {
+  ;(event.target as HTMLInputElement).blur()
 }
 
 function onRoomRename(roomId: string, event: Event) {
@@ -1492,9 +1514,14 @@ function onRoomRename(roomId: string, event: Event) {
     input.value = room.name
     return
   }
-  room.name = value.slice(0, 30)
+  const nextName = value.slice(0, 30)
+  if (room.name === nextName) {
+    input.value = room.name
+    return
+  }
+  room.name = nextName
   renderAll()
-  commit()
+  commit(true)
 }
 
 function deleteSelectedRoom() {
@@ -1508,13 +1535,13 @@ function deleteSelectedRoom() {
   annotation.value.rooms = (annotation.value.rooms ?? []).filter((item) => item.id !== room.id)
   selectedRoomId.value = null
   renderAll()
-  commit()
+  notifyAfterSave(commit(true), `手动房间「${room.name}」已删除`)
 }
 
 function runRoomRecognition() {
   refreshAutoRooms()
   renderAll()
-  commit()
+  commit(true)
 }
 
 function correctionOptions() {
@@ -1545,10 +1572,27 @@ function restoreRaw() {
   if (!window.confirm('恢复修正前标注？当前修正结果会被替换。')) {
     return
   }
-  annotation.value = stripMeta(raw)
+  const restored = stripMeta(raw)
+  // 恢复修正前标注时保留用户手动标注的房间，避免未保存的手动房间被静默丢弃。
+  const manualRooms = (annotation.value.rooms ?? [])
+    .filter((room) => room.source === 'manual')
+    .map((room) => ({
+      ...room,
+      points: room.points.map((point) => ({ ...point })),
+    }))
+  if (manualRooms.length) {
+    const existingIds = new Set((restored.rooms ?? []).map((room) => room.id))
+    restored.rooms = [
+      ...(restored.rooms ?? []),
+      ...manualRooms.filter((room) => !existingIds.has(room.id)),
+    ]
+  }
+  annotation.value = restored
   correctionReport.value = null
   selectedWallIds.value = []
   selectedOpeningId.value = null
+  selectedRoomId.value = null
+  roomDraft.value = []
   openingStart.value = null
   lastNodeId = null
   chainStartNodeId = null
@@ -1634,10 +1678,10 @@ function initHistory() {
   historyIndex.value = 0
 }
 
-function commit() {
+function commit(immediate = false): Promise<void> | null {
   const snapshot = JSON.stringify(annotation.value)
   if (history.value[historyIndex.value] === snapshot) {
-    return
+    return null
   }
 
   history.value = history.value.slice(0, historyIndex.value + 1)
@@ -1646,7 +1690,11 @@ function commit() {
     history.value.shift()
   }
   historyIndex.value = history.value.length - 1
+  if (immediate) {
+    return saveNow()
+  }
   scheduleSave()
+  return null
 }
 
 function undo() {
@@ -1674,49 +1722,134 @@ function applySnapshot(snapshot: string) {
   openingStart.value = null
   lastNodeId = null
   chainStartNodeId = null
+  error.value = ''
   renderAll()
-  scheduleSave()
+  scheduleSave(300)
+  void nextTick(syncRoomNameInputs)
 }
 
-function scheduleSave() {
+function syncRoomNameInputs() {
+  // 撤销/重做时输入框可能在同一次渲染前刚被用户改过文本，
+  // Vue 的 :value 比对不会覆盖这种用户输入，这里按模型强制回填一次。
+  const nameById = new Map(rooms.value.map((room) => [room.id, room.name]))
+  document.querySelectorAll<HTMLInputElement>('.room-name-input').forEach((input) => {
+    const id = input.dataset.roomId
+    const name = id ? nameById.get(id) : undefined
+    if (name !== undefined && input.value !== name) {
+      input.value = name
+    }
+  })
+}
+
+function scheduleSave(delayMs = 600) {
   saveState.value = 'unsaved'
-  if (saveTimer) {
+  if (saveTimer !== undefined) {
     window.clearTimeout(saveTimer)
   }
   saveTimer = window.setTimeout(() => {
+    saveTimer = undefined
     void saveNow()
-  }, 1200)
+  }, delayMs)
 }
 
 function saveNow(): Promise<void> {
   if (!project.value?.hasPlan) {
     return Promise.resolve()
   }
-  if (savePromise) {
-    return savePromise
-  }
-
-  saveState.value = 'saving'
-  if (saveTimer) {
+  if (saveTimer !== undefined) {
     window.clearTimeout(saveTimer)
     saveTimer = undefined
   }
+  if (savePromise) {
+    // 已有保存在进行时，标记需要再保存一次最新标注，避免丢失刚完成的操作。
+    saveQueued = true
+    saveState.value = 'unsaved'
+    return savePromise
+  }
 
-  savePromise = (async () => {
+  const snapshot = JSON.stringify(annotation.value)
+  saveState.value = 'saving'
+
+  const run = (async () => {
     try {
-      const result = await saveAnnotation(projectId.value, annotation.value)
-      project.value!.revision = result.revision
-      saveState.value = 'saved'
-      error.value = ''
+      const result = await saveAnnotation(projectId.value, JSON.parse(snapshot) as AnnotationData)
+      if (project.value) {
+        project.value.revision = result.revision
+      }
+      if (JSON.stringify(annotation.value) === snapshot) {
+        saveState.value = 'saved'
+        error.value = ''
+      } else {
+        saveState.value = 'unsaved'
+        saveQueued = true
+      }
     } catch (e) {
+      saveQueued = false
       saveState.value = 'error'
       error.value = errorMessage(e)
     } finally {
       savePromise = null
     }
+    if (saveQueued) {
+      saveQueued = false
+      await saveNow()
+    }
   })()
+  savePromise = run
+  return run
+}
 
-  return savePromise
+function flushPendingSave() {
+  if (!project.value?.hasPlan) {
+    return
+  }
+  if (saveTimer === undefined && saveState.value === 'saved') {
+    return
+  }
+  if (saveTimer !== undefined) {
+    window.clearTimeout(saveTimer)
+    saveTimer = undefined
+  }
+  try {
+    // 刷新/关闭页面时用 keepalive 请求把尚未保存的标注发出去。
+    void fetch(`/api/projects/${encodeURIComponent(projectId.value)}/annotation`, {
+      method: 'PUT',
+      credentials: 'same-origin',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(annotation.value),
+    })
+      .then((response) => {
+        if (response.ok && saveState.value === 'unsaved') {
+          saveState.value = 'saved'
+        }
+      })
+      .catch(() => undefined)
+  } catch {
+    // 浏览器不支持 keepalive 时忽略，交由正常保存流程处理。
+  }
+}
+
+function showNotice(message: string) {
+  notice.value = message
+  if (noticeTimer) {
+    window.clearTimeout(noticeTimer)
+  }
+  noticeTimer = window.setTimeout(() => {
+    notice.value = ''
+    noticeTimer = undefined
+  }, 2600)
+}
+
+function notifyAfterSave(result: Promise<void> | null, message: string) {
+  if (!result) {
+    return
+  }
+  void result.then(() => {
+    if (saveState.value === 'saved') {
+      showNotice(message)
+    }
+  })
 }
 
 async function exportIfc() {
@@ -1784,8 +1917,7 @@ function reloadPascal() {
 }
 
 function onKeyDown(event: KeyboardEvent) {
-  const target = event.target as HTMLElement | null
-  if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
+  if (event.isComposing) {
     return
   }
 
@@ -1798,16 +1930,26 @@ function onKeyDown(event: KeyboardEvent) {
     ((event.shiftKey && (key === 'z' || code === 'KeyZ')) ||
       key === 'y' ||
       code === 'KeyY')
-  if (isUndo) {
+  const isSave = modifier && (key === 's' || code === 'KeyS')
+
+  // 全局撤销/重做/保存在输入框聚焦时也生效：
+  // 先让输入框失焦（房间改名会在 change 中提交为一步历史），再执行撤销/重做/保存。
+  if (isUndo || isRedo || isSave) {
     event.preventDefault()
     event.stopPropagation()
-    undo()
+    blurActiveField()
+    if (isUndo) {
+      undo()
+    } else if (isRedo) {
+      redo()
+    } else {
+      void saveNow()
+    }
     return
   }
-  if (isRedo) {
-    event.preventDefault()
-    event.stopPropagation()
-    redo()
+
+  const target = event.target as HTMLElement | null
+  if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
     return
   }
 
@@ -1839,12 +1981,6 @@ function onKeyDown(event: KeyboardEvent) {
       event.stopPropagation()
       deleteSelectedWalls()
     }
-    return
-  }
-
-  if (modifier && (key === 's' || code === 'KeyS')) {
-    event.preventDefault()
-    void saveNow()
     return
   }
 
@@ -2572,10 +2708,12 @@ function clamp(value: number, min: number, max: number): number {
               <div class="room-item-head">
                 <input
                   class="room-name-input"
+                  :data-room-id="room.id"
                   :value="room.name"
                   maxlength="30"
                   aria-label="房间名称"
                   @click.stop
+                  @keydown.enter="onRoomNameEnter"
                   @change="onRoomRename(room.id, $event)"
                 />
                 <span class="room-source" :class="`source-${room.source}`">
@@ -2635,13 +2773,13 @@ function clamp(value: number, min: number, max: number): number {
 
         <section class="panel hint-panel">
           <h3>操作提示</h3>
-          <p v-if="mode === 'wall'">连续点击画墙，双击或 Esc 结束，Enter 闭合回起点。鼠标靠近已有节点会高亮并优先吸附；光标悬停在已有墙体上会显示延伸辅助线，方便对齐绘制。</p>
+          <p v-if="mode === 'wall'">连续点击画墙，双击或 Esc 结束，Enter 闭合回起点。鼠标靠近已有节点会高亮并优先吸附；光标落在任意墙体中心线或其延长线上都会显示橙色辅助线，靠近两条辅助线交点时自动吸附对齐。</p>
           <p v-else-if="mode === 'door' || mode === 'window'">先设置门窗尺寸，再点击墙体选择起点，然后选择向 A 端或 B 端延伸。</p>
           <p v-else-if="mode === 'calibrate'">点击图上两点，输入真实距离后保存。</p>
-          <p v-else-if="mode === 'room'">依次点击房间各角点，靠近墙体会自动吸附节点；双击或 Enter 完成，Esc 取消。房间至少 3 个点、面积不小于 2㎡。</p>
-          <p v-else>选择墙体、门窗或房间可修改；Ctrl/Shift+点击可多选墙体；滚轮缩放，选择模式下拖动平移。光标悬停在墙体上会显示延伸辅助线。</p>
+          <p v-else-if="mode === 'room'">依次点击房间各角点，靠近墙体会自动吸附节点；双击或 Enter 完成，Esc 取消。房间至少 3 个点、面积不小于 2㎡。完成或改名后会立即保存手动房间。</p>
+          <p v-else>选择墙体、门窗或房间可修改；Ctrl/Shift+点击可多选墙体；滚轮缩放，选择模式下拖动平移。光标落在任意墙体中心线或其延长线上都会显示橙色辅助线。</p>
           <p>定标保存后会自动执行一轮修正：焊接、对齐、10° 角度吸附、缝隙闭合、V01-V11 校验。</p>
-          <p>快捷键：Ctrl+A 全选墙体，Delete 删除选中，Ctrl+Z 撤销，Ctrl+Shift+Z 重做，Ctrl+S 保存。使用前先点击画布空白处，让页面获得焦点。</p>
+          <p>快捷键：Ctrl+A 全选墙体，Delete 删除选中，Ctrl+Z 撤销，Ctrl+Shift+Z / Ctrl+Y 重做，Ctrl+S 保存；输入框聚焦时也可直接使用 Ctrl+Z / Ctrl+Y / Ctrl+S。</p>
         </section>
       </aside>
     </div>
@@ -2669,6 +2807,7 @@ function clamp(value: number, min: number, max: number): number {
     </div>
 
     <p v-if="error" class="toast error">{{ error }}</p>
+    <p v-else-if="notice" class="toast success">{{ notice }}</p>
   </div>
 </template>
 
@@ -3301,6 +3440,21 @@ function clamp(value: number, min: number, max: number): number {
   background: #7f1d1d;
   color: #fecaca;
   border: 1px solid #b91c1c;
+  border-radius: 8px;
+  padding: 9px 14px;
+  font-size: 13px;
+  z-index: 60;
+  max-width: 80vw;
+}
+
+.toast.success {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  background: #065f46;
+  color: #d1fae5;
+  border: 1px solid #047857;
   border-radius: 8px;
   padding: 9px 14px;
   font-size: 13px;
