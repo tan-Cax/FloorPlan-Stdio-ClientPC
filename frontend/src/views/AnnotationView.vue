@@ -17,12 +17,20 @@ import type {
   AnnotationData,
   AnnotationNode,
   ProjectDetail,
+  RoomPoint,
 } from '../api/projects'
 import { correctAnnotation, stripMeta } from '../annotation/correction'
 import type { CorrectionReport } from '../annotation/correction'
+import {
+  buildManualRoom,
+  isSimplePolygon,
+  polygonAreaM2,
+  polygonCentroid,
+  syncAutoRooms,
+} from '../annotation/rooms'
 import { errorMessage } from '../utils/error'
 
-type Mode = 'select' | 'calibrate' | 'wall' | 'door' | 'window'
+type Mode = 'select' | 'calibrate' | 'wall' | 'door' | 'window' | 'room'
 type Point = [number, number]
 type Point2D = { x: number; y: number }
 
@@ -41,12 +49,16 @@ const loading = ref(true)
 const uploading = ref(false)
 const exportingIfc = ref(false)
 const openingPascal = ref(false)
+const pascalUrl = ref('')
+const pascalFrameKey = ref(0)
 const error = ref('')
 
 const mode = ref<Mode>('select')
 const currentThickness = ref(240)
 const selectedWallIds = ref<string[]>([])
 const selectedOpeningId = ref<string | null>(null)
+const selectedRoomId = ref<string | null>(null)
+const roomDraft = ref<RoomPoint[]>([])
 const openingStart = ref<{ wallId: string; offsetMm: number } | null>(null)
 const doorWidthMm = ref(900)
 const doorHeightMm = ref(2100)
@@ -78,6 +90,7 @@ const fileInput = ref<HTMLInputElement | null>(null)
 
 let stage: Konva.Stage | null = null
 let imageLayer: Konva.Layer | null = null
+let roomLayer: Konva.Layer | null = null
 let wallLayer: Konva.Layer | null = null
 let overlayLayer: Konva.Layer | null = null
 let planImage: HTMLImageElement | null = null
@@ -94,6 +107,10 @@ const selectedOpening = computed(
   () =>
     annotation.value.openings.find((opening) => opening.id === selectedOpeningId.value) ??
     null,
+)
+const rooms = computed(() => annotation.value.rooms ?? [])
+const selectedRoom = computed(
+  () => rooms.value.find((room) => room.id === selectedRoomId.value) ?? null,
 )
 
 watch(
@@ -138,6 +155,8 @@ const modeLabel = computed(() => {
       return '门'
     case 'window':
       return '窗'
+    case 'room':
+      return '房间'
     default:
       return '选择'
   }
@@ -163,6 +182,7 @@ async function load() {
   try {
     project.value = await getProject(projectId.value)
     annotation.value = await getAnnotation(projectId.value)
+    refreshAutoRooms()
     const storedReport = annotation.value.meta?.correction as CorrectionReport | undefined
     if (storedReport) {
       correctionReport.value = storedReport
@@ -222,9 +242,10 @@ function initStage() {
   })
 
   imageLayer = new Konva.Layer({ listening: false })
+  roomLayer = new Konva.Layer()
   wallLayer = new Konva.Layer()
   overlayLayer = new Konva.Layer({ listening: false })
-  stage.add(imageLayer, wallLayer, overlayLayer)
+  stage.add(imageLayer, roomLayer, wallLayer, overlayLayer)
 
   const imageNode = new Konva.Image({
     image: planImage,
@@ -244,6 +265,10 @@ function initStage() {
     renderOverlay()
   })
   stage.on('dblclick dbltap', () => {
+    if (mode.value === 'room') {
+      closeManualRoom()
+      return
+    }
     lastNodeId = null
     chainStartNodeId = null
     renderOverlay()
@@ -263,6 +288,7 @@ function destroyStage() {
   stage?.destroy()
   stage = null
   imageLayer = null
+  roomLayer = null
   wallLayer = null
   overlayLayer = null
 }
@@ -371,9 +397,12 @@ function onStageClick() {
     addWallPoint(mm)
   } else if (mode.value === 'door' || mode.value === 'window') {
     setOpeningStart(mm)
+  } else if (mode.value === 'room') {
+    addRoomPoint(mm)
   } else if (mode.value === 'select') {
     selectedWallIds.value = []
     selectedOpeningId.value = null
+    selectedRoomId.value = null
     openingStart.value = null
     renderAll()
   }
@@ -412,13 +441,13 @@ function onMouseMove() {
     const mm = toMmPoint(point)
     cursorText.value = `${Math.round(mm.x)}, ${Math.round(mm.y)} mm`
     hoverSnapNodeId.value =
-      mode.value === 'wall' ? findSnapNode(mm)?.id ?? null : null
+      mode.value === 'wall' || mode.value === 'room' ? findSnapNode(mm)?.id ?? null : null
   } else {
     cursorText.value = `${Math.round(point.x)}, ${Math.round(point.y)} px`
     hoverSnapNodeId.value = null
   }
 
-  if (mode.value === 'wall') {
+  if (mode.value === 'wall' || mode.value === 'room') {
     renderOverlay()
   }
 }
@@ -596,8 +625,103 @@ function placeOpening(direction: 'a' | 'b') {
 }
 
 function renderAll() {
+  refreshAutoRooms()
+  renderRooms()
   renderWalls()
   renderOverlay()
+}
+
+function refreshAutoRooms() {
+  const synced = syncAutoRooms(
+    annotation.value.rooms ?? [],
+    annotation.value.nodes,
+    annotation.value.walls,
+  )
+  annotation.value.rooms = synced
+  if (selectedRoomId.value && !synced.some((room) => room.id === selectedRoomId.value)) {
+    selectedRoomId.value = null
+  }
+}
+
+function renderRooms() {
+  if (!roomLayer) {
+    return
+  }
+  roomLayer.destroyChildren()
+  if (!calibrated.value) {
+    roomLayer.draw()
+    return
+  }
+
+  for (const room of rooms.value) {
+    if (room.points.length < 3) {
+      continue
+    }
+    const points = room.points.flatMap((point) => {
+      const px = mmToPxPoint(point)
+      return [px.x, px.y]
+    })
+    const selected = room.id === selectedRoomId.value
+    const fill = selected
+      ? 'rgba(37, 99, 235, 0.20)'
+      : room.source === 'manual'
+        ? 'rgba(217, 119, 6, 0.12)'
+        : 'rgba(20, 184, 166, 0.12)'
+    const body = new Konva.Line({
+      points,
+      closed: true,
+      fill,
+      stroke: selected
+        ? '#2563eb'
+        : room.source === 'manual'
+          ? '#d97706'
+          : '#0f766e',
+      strokeWidth: selected ? 2.5 : 1.5,
+      dash: room.source === 'manual' ? [6, 4] : undefined,
+      listening: mode.value === 'select',
+      hitStrokeWidth: 10,
+    })
+    body.on('click tap', (event) => {
+      event.cancelBubble = true
+      if (mode.value !== 'select') {
+        return
+      }
+      selectedRoomId.value = room.id
+      selectedWallIds.value = []
+      selectedOpeningId.value = null
+      openingStart.value = null
+      renderAll()
+    })
+    roomLayer.add(body)
+
+    const centroid = mmToPxPoint(polygonCentroid(room.points))
+    const label = new Konva.Label({
+      x: centroid.x,
+      y: centroid.y,
+      listening: false,
+    })
+    label.add(
+      new Konva.Tag({
+        fill: 'rgba(255,255,255,0.9)',
+        stroke: selected ? '#2563eb' : '#cbd5e1',
+        strokeWidth: selected ? 1.5 : 1,
+        cornerRadius: 5,
+        opacity: 0.96,
+      }),
+    )
+    label.add(
+      new Konva.Text({
+        text: `${room.name}\n${room.areaM2.toFixed(1)} ㎡`,
+        fontSize: 11,
+        lineHeight: 1.25,
+        padding: 4,
+        align: 'center',
+        fill: '#0f172a',
+      }),
+    )
+    roomLayer.add(label)
+  }
+  roomLayer.draw()
 }
 
 function renderWalls() {
@@ -822,6 +946,49 @@ function renderOverlay() {
     }
   }
 
+  if (mode.value === 'room' && roomDraft.value.length) {
+    const draftPoints = roomDraft.value.map((point) => mmToPxPoint(point))
+    const flat = draftPoints.flatMap((point) => [point.x, point.y])
+    if (draftPoints.length > 1) {
+      overlayLayer.add(
+        new Konva.Line({
+          points: flat,
+          closed: draftPoints.length >= 3,
+          fill: draftPoints.length >= 3 ? 'rgba(37, 99, 235, 0.12)' : undefined,
+          stroke: '#2563eb',
+          strokeWidth: 2,
+          dash: [6, 4],
+          listening: false,
+        }),
+      )
+    }
+    if (cursorPx.value) {
+      const last = draftPoints[draftPoints.length - 1]
+      overlayLayer.add(
+        new Konva.Line({
+          points: [last.x, last.y, cursorPx.value.x, cursorPx.value.y],
+          stroke: '#60a5fa',
+          strokeWidth: 1.5,
+          dash: [4, 4],
+          listening: false,
+        }),
+      )
+    }
+    for (const point of draftPoints) {
+      overlayLayer.add(
+        new Konva.Circle({
+          x: point.x,
+          y: point.y,
+          radius: 5,
+          fill: '#ffffff',
+          stroke: '#2563eb',
+          strokeWidth: 2,
+          listening: false,
+        }),
+      )
+    }
+  }
+
   if (mode.value === 'wall' && lastNodeId && cursorPx.value) {
     const start = nodeById(lastNodeId)
     if (start) {
@@ -876,6 +1043,8 @@ function setMode(next: Mode) {
   chainStartNodeId = null
   selectedWallIds.value = []
   selectedOpeningId.value = null
+  selectedRoomId.value = null
+  roomDraft.value = []
   openingStart.value = null
   if (next === 'calibrate') {
     calibrationDraft.value = null
@@ -915,6 +1084,15 @@ async function saveCalibrationHandler() {
     annotation.value.nodes.forEach((node) => {
       node.x = Math.round(node.x * ratio)
       node.y = Math.round(node.y * ratio)
+    })
+    annotation.value.rooms?.forEach((room) => {
+      if (room.source !== 'manual') {
+        return
+      }
+      room.points.forEach((point) => {
+        point.x = Math.round(point.x * ratio * 10) / 10
+        point.y = Math.round(point.y * ratio * 10) / 10
+      })
     })
   }
 
@@ -1111,6 +1289,124 @@ function deleteSelectedOpening() {
   commit()
 }
 
+function selectRoom(roomId: string) {
+  const room = rooms.value.find((item) => item.id === roomId)
+  if (!room) {
+    return
+  }
+  mode.value = 'select'
+  selectedRoomId.value = room.id
+  selectedWallIds.value = []
+  selectedOpeningId.value = null
+  openingStart.value = null
+  lastNodeId = null
+  chainStartNodeId = null
+  roomDraft.value = []
+  error.value = ''
+  updateStageDraggable()
+  renderAll()
+}
+
+function addRoomPoint(mm: Point2D) {
+  const snap = findSnapNode(mm)
+  const point: RoomPoint = snap
+    ? { x: snap.x, y: snap.y }
+    : { x: Math.round(mm.x), y: Math.round(mm.y) }
+  const last = roomDraft.value[roomDraft.value.length - 1]
+  if (last && Math.hypot(last.x - point.x, last.y - point.y) < 1) {
+    return
+  }
+  roomDraft.value = [...roomDraft.value, point]
+  error.value = ''
+  renderOverlay()
+}
+
+function closeManualRoom() {
+  let points = roomDraft.value.slice()
+  points = points.filter((point, index) => {
+    if (index === 0) {
+      return true
+    }
+    const previous = points[index - 1]
+    return Math.hypot(point.x - previous.x, point.y - previous.y) >= 1
+  })
+  if (points.length > 1) {
+    const first = points[0]
+    const last = points[points.length - 1]
+    if (Math.hypot(first.x - last.x, first.y - last.y) < 1) {
+      points.pop()
+    }
+  }
+  if (points.length < 3) {
+    error.value = '房间至少需要 3 个角点，双击或按 Enter 完成'
+    return
+  }
+  if (!isSimplePolygon(points)) {
+    error.value = '房间边线不能交叉，请检查角点'
+    return
+  }
+  const area = polygonAreaM2(points)
+  if (area < 2) {
+    error.value = '房间面积小于 2 ㎡，无法标为房间'
+    return
+  }
+
+  const room = buildManualRoom(points, annotation.value.rooms ?? [])
+  annotation.value.rooms = [...(annotation.value.rooms ?? []), room]
+  selectedRoomId.value = room.id
+  selectedWallIds.value = []
+  selectedOpeningId.value = null
+  openingStart.value = null
+  roomDraft.value = []
+  mode.value = 'select'
+  error.value = ''
+  updateStageDraggable()
+  renderAll()
+  commit()
+}
+
+function cancelRoomDraft() {
+  roomDraft.value = []
+  error.value = ''
+  renderOverlay()
+}
+
+function onRoomRename(roomId: string, event: Event) {
+  const input = event.target as HTMLInputElement
+  const value = input.value.trim()
+  const room = annotation.value.rooms?.find((item) => item.id === roomId)
+  if (!room) {
+    return
+  }
+  if (!value) {
+    input.value = room.name
+    return
+  }
+  room.name = value.slice(0, 30)
+  renderAll()
+  commit()
+}
+
+function deleteSelectedRoom() {
+  const room = selectedRoom.value
+  if (!room || room.source !== 'manual') {
+    return
+  }
+  if (!window.confirm(`确定删除手动标注的房间「${room.name}」吗？`)) {
+    return
+  }
+  annotation.value.rooms = (annotation.value.rooms ?? []).filter((item) => item.id !== room.id)
+  selectedRoomId.value = null
+  renderAll()
+  commit()
+}
+
+function runRoomRecognition() {
+  refreshAutoRooms()
+  renderAll()
+  commit()
+}
+
 function correctionOptions() {
   const reference = Number(referenceAreaM2.value)
   return Number.isFinite(reference) && reference > 0
@@ -1208,6 +1504,8 @@ async function handleFileChange(event: Event) {
     mode.value = 'calibrate'
     selectedWallIds.value = []
     selectedOpeningId.value = null
+    selectedRoomId.value = null
+    roomDraft.value = []
     openingStart.value = null
     correctionReport.value = null
     lastNodeId = null
@@ -1261,6 +1559,8 @@ function applySnapshot(snapshot: string) {
   annotation.value = JSON.parse(snapshot) as AnnotationData
   selectedWallIds.value = []
   selectedOpeningId.value = null
+  selectedRoomId.value = null
+  roomDraft.value = []
   openingStart.value = null
   lastNodeId = null
   chainStartNodeId = null
@@ -1344,30 +1644,32 @@ async function openPascal() {
     return
   }
 
-  const popup = window.open('about:blank', '_blank')
-  if (!popup) {
-    error.value = '浏览器拦截了新窗口，请允许本页弹窗后重试'
-    return
-  }
-
   openingPascal.value = true
   try {
     if (saveState.value !== 'saved') {
       await saveNow()
       if (saveState.value === 'error') {
-        popup.close()
         return
       }
     }
     const result = await openInPascal(projectId.value)
     error.value = ''
-    popup.opener = null
-    popup.location.replace(result.editorUrl)
+    pascalUrl.value = result.editorUrl
+    pascalFrameKey.value += 1
   } catch (e) {
-    popup.close()
     error.value = errorMessage(e)
   } finally {
     openingPascal.value = false
+  }
+}
+
+function closePascal() {
+  pascalUrl.value = ''
+}
+
+function reloadPascal() {
+  if (pascalUrl.value) {
+    pascalFrameKey.value += 1
   }
 }
 
@@ -1393,7 +1695,11 @@ function onKeyDown(event: KeyboardEvent) {
     event.code === 'Delete' ||
     event.code === 'Backspace'
   if (isDelete) {
-    if (selectedOpeningId.value) {
+    if (selectedRoomId.value && selectedRoom.value?.source === 'manual') {
+      event.preventDefault()
+      event.stopPropagation()
+      deleteSelectedRoom()
+    } else if (selectedOpeningId.value) {
       event.preventDefault()
       event.stopPropagation()
       deleteSelectedOpening()
@@ -1427,10 +1733,17 @@ function onKeyDown(event: KeyboardEvent) {
     return
   }
 
+  if (event.key === 'Enter' && mode.value === 'room') {
+    event.preventDefault()
+    closeManualRoom()
+    return
+  }
+
   if (event.key === 'Escape') {
     lastNodeId = null
     chainStartNodeId = null
     calibrationDraft.value = null
+    roomDraft.value = []
     renderOverlay()
   }
 }
@@ -1634,10 +1947,10 @@ function clamp(value: number, min: number, max: number): number {
           class="pascal-button"
           type="button"
           :disabled="!project?.hasPlan || !annotation.walls.length || openingPascal"
-          title="把当前 IFC 转换为 Pascal 场景并打开本地 3D 编辑器"
+          title="把当前 IFC 转换为 Pascal 场景并在本页内打开 3D 编辑器"
           @click="openPascal"
         >
-          {{ openingPascal ? '启动中...' : 'Pascal 建模' }}
+          {{ openingPascal ? '启动中...' : 'Pascal 建模 / 渲染' }}
         </button>
         <button class="save-button" type="button" :disabled="!project?.hasPlan || saveState === 'saving'" @click="saveNow">
           保存
@@ -1676,6 +1989,7 @@ function clamp(value: number, min: number, max: number): number {
           <span>缩放：{{ Math.round(zoom * 100) }}%</span>
           <span>{{ cursorText || '移动鼠标查看坐标' }}</span>
           <span>墙体：{{ annotation.walls.length }}</span>
+          <span>房间：{{ rooms.length }}</span>
           <span v-if="selectedWalls.length">已选：{{ selectedWalls.length }} 面墙</span>
         </div>
       </div>
@@ -1716,6 +2030,14 @@ function clamp(value: number, min: number, max: number): number {
               @click="setMode('window')"
             >
               窗
+            </button>
+            <button
+              type="button"
+              :class="{ active: mode === 'room' }"
+              :disabled="!calibrated"
+              @click="setMode('room')"
+            >
+              房间
             </button>
           </div>
 
@@ -1985,12 +2307,69 @@ function clamp(value: number, min: number, max: number): number {
           </button>
         </section>
 
+        <section class="panel room-panel">
+          <div class="selection-head">
+            <h3>房间（{{ rooms.length }}）</h3>
+            <button class="text-button" type="button" @click="runRoomRecognition">
+              刷新识别
+            </button>
+          </div>
+          <p class="bulk-hint">
+            自动识别四边形封闭房间；L 形等异形房间请用“房间”工具手动点选角点标注。
+          </p>
+          <div v-if="mode === 'room'" class="room-draft-box">
+            <p class="selection-count">已选 {{ roomDraft.length }} 个角点</p>
+            <p class="bulk-hint">依次点击房间角点（优先吸附墙体节点），双击或 Enter 完成，Esc 取消。</p>
+            <div class="undo-row">
+              <button type="button" :disabled="roomDraft.length < 3" @click="closeManualRoom">
+                完成房间
+              </button>
+              <button type="button" :disabled="!roomDraft.length" @click="cancelRoomDraft">
+                取消
+              </button>
+            </div>
+          </div>
+          <p v-if="!rooms.length && mode !== 'room'" class="bulk-hint">还没有识别到房间，请先画好闭合墙体，或手动标注。</p>
+          <div v-else class="room-list">
+            <div
+              v-for="room in rooms"
+              :key="room.id"
+              class="room-item"
+              :class="{ active: room.id === selectedRoomId }"
+              @click="selectRoom(room.id)"
+            >
+              <div class="room-item-head">
+                <input
+                  class="room-name-input"
+                  :value="room.name"
+                  maxlength="30"
+                  aria-label="房间名称"
+                  @click.stop
+                  @change="onRoomRename(room.id, $event)"
+                />
+                <span class="room-source" :class="`source-${room.source}`">
+                  {{ room.source === 'auto' ? '自动' : '手动' }}
+                </span>
+              </div>
+              <div class="room-meta">
+                {{ room.areaM2.toFixed(1) }} ㎡ · 周长 {{ room.perimeterMm }} mm
+              </div>
+              <div v-if="room.id === selectedRoomId && room.source === 'manual'" class="room-actions">
+                <button class="danger-button" type="button" @click.stop="deleteSelectedRoom">
+                  删除手动房间
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <section class="panel">
           <h3>标注统计</h3>
           <div class="stat-row"><span>墙体</span><strong>{{ annotation.walls.length }}</strong></div>
           <div class="stat-row"><span>节点</span><strong>{{ annotation.nodes.length }}</strong></div>
           <div class="stat-row"><span>门</span><strong>{{ doorCount }}</strong></div>
           <div class="stat-row"><span>窗</span><strong>{{ windowCount }}</strong></div>
+          <div class="stat-row"><span>房间</span><strong>{{ rooms.length }}</strong></div>
           <div class="stat-row"><span>保存版本</span><strong>#{{ project.revision }}</strong></div>
         </section>
 
@@ -2028,11 +2407,34 @@ function clamp(value: number, min: number, max: number): number {
           <p v-if="mode === 'wall'">连续点击画墙，双击或 Esc 结束，Enter 闭合回起点。鼠标靠近已有节点会高亮并优先吸附。</p>
           <p v-else-if="mode === 'door' || mode === 'window'">先设置门窗尺寸，再点击墙体选择起点，然后选择向 A 端或 B 端延伸。</p>
           <p v-else-if="mode === 'calibrate'">点击图上两点，输入真实距离后保存。</p>
-          <p v-else>选择墙体或门窗可修改尺寸；Ctrl/Shift+点击可多选墙体；滚轮缩放，选择模式下拖动平移。</p>
+          <p v-else-if="mode === 'room'">依次点击房间各角点，靠近墙体会自动吸附节点；双击或 Enter 完成，Esc 取消。房间至少 3 个点、面积不小于 2㎡。</p>
+          <p v-else>选择墙体、门窗或房间可修改；Ctrl/Shift+点击可多选墙体；滚轮缩放，选择模式下拖动平移。</p>
           <p>定标保存后会自动执行一轮修正：焊接、对齐、10° 角度吸附、缝隙闭合、V01-V11 校验。</p>
           <p>快捷键：Ctrl+A 全选墙体，Delete 删除选中，Ctrl+Z 撤销，Ctrl+Shift+Z 重做，Ctrl+S 保存。使用前先点击画布空白处，让页面获得焦点。</p>
         </section>
       </aside>
+    </div>
+
+    <div v-if="pascalUrl" class="pascal-overlay">
+      <div class="pascal-toolbar">
+        <button class="pascal-toolbar-button" type="button" @click="closePascal">
+          ← 返回标注
+        </button>
+        <strong class="pascal-toolbar-title">Pascal 3D 建模 / 渲染</strong>
+        <div class="pascal-toolbar-actions">
+          <button class="pascal-toolbar-button" type="button" @click="reloadPascal">刷新</button>
+          <a class="pascal-toolbar-button" :href="pascalUrl" target="_blank" rel="noopener">
+            新窗口打开
+          </a>
+        </div>
+      </div>
+      <iframe
+        :key="pascalFrameKey"
+        :src="pascalUrl"
+        class="pascal-frame"
+        title="Pascal 3D 建模与渲染"
+        allow="fullscreen; clipboard-write; pointer-lock"
+      ></iframe>
     </div>
 
     <p v-if="error" class="toast error">{{ error }}</p>
@@ -2086,7 +2488,8 @@ function clamp(value: number, min: number, max: number): number {
 .stage-container.mode-calibrate,
 .stage-container.mode-wall,
 .stage-container.mode-door,
-.stage-container.mode-window {
+.stage-container.mode-window,
+.stage-container.mode-room {
   cursor: crosshair;
 }
 
@@ -2516,6 +2919,147 @@ function clamp(value: number, min: number, max: number): number {
 .save-button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.room-panel .bulk-hint {
+  margin-top: 4px;
+}
+
+.room-draft-box {
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px dashed #93c5fd;
+  border-radius: 8px;
+  background: #eff6ff;
+}
+
+.room-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.room-item {
+  padding: 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  cursor: pointer;
+}
+
+.room-item.active {
+  border-color: #2563eb;
+  background: #eff6ff;
+}
+
+.room-item-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.room-name-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  background: #fff;
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.room-name-input:focus {
+  outline: none;
+  border-color: #2563eb;
+}
+
+.room-source {
+  flex-shrink: 0;
+  padding: 2px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.room-source.source-auto {
+  background: #ccfbf1;
+  color: #0f766e;
+}
+
+.room-source.source-manual {
+  background: #ffedd5;
+  color: #c2410c;
+}
+
+.room-meta {
+  margin-top: 5px;
+  color: #64748b;
+  font-size: 11px;
+}
+
+.room-actions {
+  margin-top: 6px;
+}
+
+.pascal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  background: #0f172a;
+}
+
+.pascal-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 46px;
+  padding: 0 12px;
+  background: #111827;
+  border-bottom: 1px solid #334155;
+  color: #f1f5f9;
+}
+
+.pascal-toolbar-title {
+  flex: 1;
+  font-size: 14px;
+}
+
+.pascal-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pascal-toolbar-button {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border: 1px solid #475569;
+  border-radius: 6px;
+  background: #1e293b;
+  color: #e2e8f0;
+  font-size: 12px;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.pascal-toolbar-button:hover {
+  background: #334155;
+}
+
+.pascal-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: #fff;
 }
 
 .toast.error {

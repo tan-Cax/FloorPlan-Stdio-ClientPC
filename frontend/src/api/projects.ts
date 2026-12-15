@@ -70,10 +70,25 @@ export interface AnnotationMeta {
   correction?: unknown
 }
 
+export interface RoomPoint {
+  x: number
+  y: number
+}
+
+export interface AnnotationRoom {
+  id: string
+  name: string
+  source: 'auto' | 'manual'
+  points: RoomPoint[]
+  areaM2: number
+  perimeterMm: number
+}
+
 export interface AnnotationData {
   nodes: AnnotationNode[]
   walls: AnnotationWall[]
   openings: AnnotationOpening[]
+  rooms?: AnnotationRoom[]
   meta?: AnnotationMeta
 }
 
@@ -224,7 +239,7 @@ function sanitizeFileName(name: string): string {
 }
 
 export function emptyAnnotation(): AnnotationData {
-  return { nodes: [], walls: [], openings: [] }
+  return { nodes: [], walls: [], openings: [], rooms: [] }
 }
 
 function normalizeAnnotation(value: Partial<AnnotationData> | null | undefined): AnnotationData {
@@ -232,6 +247,18 @@ function normalizeAnnotation(value: Partial<AnnotationData> | null | undefined):
     nodes: Array.isArray(value?.nodes) ? value.nodes : [],
     walls: Array.isArray(value?.walls) ? value.walls : [],
     openings: Array.isArray(value?.openings) ? value.openings : [],
+    rooms: Array.isArray(value?.rooms)
+      ? value.rooms.map((room) => ({
+          id: String(room.id),
+          name: String(room.name || '房间'),
+          source: room.source === 'manual' ? 'manual' : 'auto',
+          points: Array.isArray(room.points)
+            ? room.points.map((point) => ({ x: Number(point.x), y: Number(point.y) }))
+            : [],
+          areaM2: Number.isFinite(Number(room.areaM2)) ? Number(room.areaM2) : 0,
+          perimeterMm: Number.isFinite(Number(room.perimeterMm)) ? Number(room.perimeterMm) : 0,
+        }))
+      : [],
     meta: value?.meta,
   }
 }

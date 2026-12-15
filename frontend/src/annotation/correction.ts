@@ -147,6 +147,14 @@ export function correctAnnotation(
       nodes: data.nodes,
       walls: data.walls,
       openings: data.openings,
+      ...(input.rooms !== undefined
+        ? {
+            rooms: input.rooms.map((room) => ({
+              ...room,
+              points: room.points.map((point) => ({ ...point })),
+            })),
+          }
+        : {}),
       meta: {
         raw: source,
         correction: report,
@@ -157,11 +165,18 @@ export function correctAnnotation(
 }
 
 export function stripMeta(annotation: AnnotationData): AnnotationData {
-  return {
+  const result: AnnotationData = {
     nodes: annotation.nodes.map((node) => ({ ...node })),
     walls: annotation.walls.map((wall) => ({ ...wall })),
     openings: annotation.openings.map((opening) => ({ ...opening })),
   }
+  if (annotation.rooms !== undefined) {
+    result.rooms = annotation.rooms.map((room) => ({
+      ...room,
+      points: room.points.map((point) => ({ ...point })),
+    }))
+  }
+  return result
 }
 
 function weldData(data: MutableData, options: CorrectionOptions): RuleResult & { data: MutableData } {
