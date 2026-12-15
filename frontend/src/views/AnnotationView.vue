@@ -79,6 +79,7 @@ const zoom = ref(1)
 const cursorPx = ref<Point2D | null>(null)
 const cursorText = ref('')
 const hoverSnapNodeId = ref<string | null>(null)
+const hoveredWallId = ref<string | null>(null)
 
 const history = ref<string[]>([])
 const historyIndex = ref(-1)
@@ -262,6 +263,7 @@ function initStage() {
   stage.on('mousemove', onMouseMove)
   stage.on('mouseleave', () => {
     hoverSnapNodeId.value = null
+    hoveredWallId.value = null
     renderOverlay()
   })
   stage.on('dblclick dbltap', () => {
@@ -377,6 +379,10 @@ function updateStageDraggable() {
 }
 
 function onStageClick() {
+  const active = document.activeElement as HTMLElement | null
+  if (active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) {
+    active.blur()
+  }
   const point = getPointerImagePoint()
   if (!point) {
     return
@@ -433,21 +439,33 @@ function onMouseMove() {
   if (!point) {
     cursorPx.value = null
     cursorText.value = ''
+    hoverSnapNodeId.value = null
+    hoveredWallId.value = null
+    renderOverlay()
     return
   }
 
+  const previousHoveredWallId = hoveredWallId.value
   cursorPx.value = point
   if (calibrated.value) {
     const mm = toMmPoint(point)
     cursorText.value = `${Math.round(mm.x)}, ${Math.round(mm.y)} mm`
     hoverSnapNodeId.value =
       mode.value === 'wall' || mode.value === 'room' ? findSnapNode(mm)?.id ?? null : null
+    hoveredWallId.value =
+      mode.value === 'calibrate' ? null : findNearestWall(mm)?.wall.id ?? null
   } else {
     cursorText.value = `${Math.round(point.x)}, ${Math.round(point.y)} px`
     hoverSnapNodeId.value = null
+    hoveredWallId.value = null
   }
 
-  if (mode.value === 'wall' || mode.value === 'room') {
+  if (
+    mode.value === 'wall' ||
+    mode.value === 'room' ||
+    hoveredWallId.value ||
+    previousHoveredWallId
+  ) {
     renderOverlay()
   }
 }
@@ -502,6 +520,7 @@ function closeChain() {
 
   const start = nodeById(chainStartNodeId)
   const end = nodeById(lastNodeId)
+  let added = false
   if (start && end && !wallExists(start.id, end.id)) {
     const angle = angleDeg(start, end)
     annotation.value.walls.push({
@@ -513,12 +532,17 @@ function closeChain() {
       kind: currentThickness.value >= 200 ? 'exterior' : 'interior',
       isOblique: isObliqueAngle(angle),
     })
-    commit()
+    added = true
   }
 
   lastNodeId = null
   chainStartNodeId = null
-  renderAll()
+  if (added) {
+    renderAll()
+    commit()
+  } else {
+    renderOverlay()
+  }
 }
 
 function setOpeningStart(mm: Point2D) {
@@ -869,6 +893,49 @@ function renderOverlay() {
     return
   }
   overlayLayer.destroyChildren()
+
+  if (calibrated.value && hoveredWallId.value) {
+    const wall = annotation.value.walls.find((item) => item.id === hoveredWallId.value)
+    const start = wall ? nodeById(wall.a) : undefined
+    const end = wall ? nodeById(wall.b) : undefined
+    if (wall && start && end) {
+      const p1 = mmToPxPoint(start)
+      const p2 = mmToPxPoint(end)
+      const dx = p2.x - p1.x
+      const dy = p2.y - p1.y
+      const length = Math.hypot(dx, dy)
+      if (length > 0.001) {
+        const ux = dx / length
+        const uy = dy / length
+        const extend = Math.hypot(imagePixelWidth(), imagePixelHeight()) * 2
+        // 悬停墙体的中心线向两端延长，作为绘制新墙体时的对齐辅助线
+        overlayLayer.add(
+          new Konva.Line({
+            points: [
+              p1.x - ux * extend,
+              p1.y - uy * extend,
+              p2.x + ux * extend,
+              p2.y + uy * extend,
+            ],
+            stroke: '#f59e0b',
+            strokeWidth: 1.5,
+            dash: [10, 6],
+            opacity: 0.95,
+            listening: false,
+          }),
+        )
+        overlayLayer.add(
+          new Konva.Line({
+            points: [p1.x, p1.y, p2.x, p2.y],
+            stroke: '#f59e0b',
+            strokeWidth: 2.5,
+            opacity: 0.85,
+            listening: false,
+          }),
+        )
+      }
+    }
+  }
 
   if (calibrated.value) {
     for (const node of annotation.value.nodes) {
@@ -1679,9 +1746,30 @@ function onKeyDown(event: KeyboardEvent) {
     return
   }
 
+  const key = (event.key || '').toLowerCase()
+  const code = event.code
+  const modifier = event.ctrlKey || event.metaKey
+  const isUndo = modifier && !event.shiftKey && (key === 'z' || code === 'KeyZ')
+  const isRedo =
+    modifier &&
+    ((event.shiftKey && (key === 'z' || code === 'KeyZ')) ||
+      key === 'y' ||
+      code === 'KeyY')
+  if (isUndo) {
+    event.preventDefault()
+    event.stopPropagation()
+    undo()
+    return
+  }
+  if (isRedo) {
+    event.preventDefault()
+    event.stopPropagation()
+    redo()
+    return
+  }
+
   const isSelectAll =
-    (event.ctrlKey || event.metaKey) &&
-    (event.key.toLowerCase() === 'a' || event.code === 'KeyA')
+    modifier && (key === 'a' || code === 'KeyA')
   if (isSelectAll) {
     event.preventDefault()
     event.stopPropagation()
@@ -1711,17 +1799,7 @@ function onKeyDown(event: KeyboardEvent) {
     return
   }
 
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
-    event.preventDefault()
-    if (event.shiftKey) {
-      redo()
-    } else {
-      undo()
-    }
-    return
-  }
-
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+  if (modifier && (key === 's' || code === 'KeyS')) {
     event.preventDefault()
     void saveNow()
     return
@@ -2404,11 +2482,11 @@ function clamp(value: number, min: number, max: number): number {
 
         <section class="panel hint-panel">
           <h3>操作提示</h3>
-          <p v-if="mode === 'wall'">连续点击画墙，双击或 Esc 结束，Enter 闭合回起点。鼠标靠近已有节点会高亮并优先吸附。</p>
+          <p v-if="mode === 'wall'">连续点击画墙，双击或 Esc 结束，Enter 闭合回起点。鼠标靠近已有节点会高亮并优先吸附；光标悬停在已有墙体上会显示延伸辅助线，方便对齐绘制。</p>
           <p v-else-if="mode === 'door' || mode === 'window'">先设置门窗尺寸，再点击墙体选择起点，然后选择向 A 端或 B 端延伸。</p>
           <p v-else-if="mode === 'calibrate'">点击图上两点，输入真实距离后保存。</p>
           <p v-else-if="mode === 'room'">依次点击房间各角点，靠近墙体会自动吸附节点；双击或 Enter 完成，Esc 取消。房间至少 3 个点、面积不小于 2㎡。</p>
-          <p v-else>选择墙体、门窗或房间可修改；Ctrl/Shift+点击可多选墙体；滚轮缩放，选择模式下拖动平移。</p>
+          <p v-else>选择墙体、门窗或房间可修改；Ctrl/Shift+点击可多选墙体；滚轮缩放，选择模式下拖动平移。光标悬停在墙体上会显示延伸辅助线。</p>
           <p>定标保存后会自动执行一轮修正：焊接、对齐、10° 角度吸附、缝隙闭合、V01-V11 校验。</p>
           <p>快捷键：Ctrl+A 全选墙体，Delete 删除选中，Ctrl+Z 撤销，Ctrl+Shift+Z 重做，Ctrl+S 保存。使用前先点击画布空白处，让页面获得焦点。</p>
         </section>

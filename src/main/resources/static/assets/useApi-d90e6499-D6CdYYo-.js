@@ -1,1 +1,0 @@
-import{a as e,b as t,i as n}from"./index-CIbWJVuT.js";function r(){return t(e)}function i(e){return t(n)}export{r as n,i as t};
