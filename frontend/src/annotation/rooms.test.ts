@@ -51,7 +51,7 @@ function rectangleWalls(prefix: string, nodes: AnnotationNode[], thicknessMm = 2
 }
 
 describe('detectQuadRooms', () => {
-  it('detects a rectangle as one room using inner wall faces', () => {
+  it('detects a rectangle as one room using annotation wall centerlines', () => {
     const nodes = rectangleNodes('n', 0, 0, 4000, 3000)
     const walls = rectangleWalls('w', nodes)
 
@@ -60,9 +60,17 @@ describe('detectQuadRooms', () => {
     expect(rooms).toHaveLength(1)
     expect(rooms[0].source).toBe('auto')
     expect(rooms[0].points).toHaveLength(4)
-    // 净面积 (4000-200) × (3000-200) = 10.64 ㎡
-    expect(rooms[0].areaM2).toBeCloseTo(10.6, 1)
-    expect(rooms[0].perimeterMm).toBe(13200)
+    // 使用标注墙中心线坐标：4.0m × 3.0m = 12.0 ㎡
+    expect(rooms[0].areaM2).toBe(12)
+    expect(rooms[0].perimeterMm).toBe(14000)
+    expect(rooms[0].points).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ x: 0, y: 0 }),
+        expect.objectContaining({ x: 4000, y: 0 }),
+        expect.objectContaining({ x: 4000, y: 3000 }),
+        expect.objectContaining({ x: 0, y: 3000 }),
+      ]),
+    )
   })
 
   it('detects two adjacent rooms sharing a wall', () => {
@@ -87,7 +95,7 @@ describe('detectQuadRooms', () => {
     const rooms = detectQuadRooms(nodes, walls)
 
     expect(rooms).toHaveLength(2)
-    expect(rooms.map((room) => room.areaM2).sort()).toEqual([10.6, 10.6])
+    expect(rooms.map((room) => room.areaM2).sort()).toEqual([12, 12])
   })
 
   it('merges collinear intermediate nodes on a side', () => {
@@ -109,7 +117,29 @@ describe('detectQuadRooms', () => {
     const rooms = detectQuadRooms(nodes, walls)
 
     expect(rooms).toHaveLength(1)
-    expect(rooms[0].areaM2).toBeCloseTo(10.6, 1)
+    expect(rooms[0].areaM2).toBeCloseTo(12, 1)
+  })
+
+  it('closes a small endpoint gap within the annotation snap tolerance', () => {
+    const nodes = [
+      node('n1', 0, 0),
+      node('n2', 4000, 0),
+      node('n3', 4000, 3000),
+      node('n4', 0, 3000),
+      node('n5', 100, 0),
+    ]
+    // 上墙从 x=100 开始，与左侧竖墙端点 (0,0) 差 100mm，应自动连接。
+    const walls = [
+      wall('w1', 'n4', 'n1'),
+      wall('w2', 'n5', 'n2'),
+      wall('w3', 'n2', 'n3'),
+      wall('w4', 'n3', 'n4'),
+    ]
+
+    const rooms = detectQuadRooms(nodes, walls)
+
+    expect(rooms).toHaveLength(1)
+    expect(rooms[0].areaM2).toBeCloseTo(12, 1)
   })
 
   it('does not auto-detect L-shaped rooms, leaving them for manual marking', () => {

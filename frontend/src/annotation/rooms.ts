@@ -8,6 +8,8 @@ import type {
 export interface RoomDetectionOptions {
   /** 小于该面积的封闭区域不视为房间（默认 2 ㎡）。 */
   minAreaM2?: number
+  /** 标注墙体端点离另一面墙/端点不超过该距离时视为连接（默认 150mm，与 Pascal 校验容差一致）。 */
+  snapToleranceMm?: number
 }
 
 type DetectedRoom = Omit<AnnotationRoom, 'name'>
@@ -24,11 +26,12 @@ interface AdjacencyEntry {
 }
 
 /**
- * 自动识别四边形房间：
- * - 将墙体中心线看成平面图，按角度顺序遍历半边走，得到每个封闭面；
+ * 自动识别四边形房间（只读取标注数据 annotation.nodes / annotation.walls，不读取户型图图片）：
+ * - 将标注墙体中心线按容差平面化：在 T 形接点、墙体交叉处以及距离不超过容差的墙端处连接/拆分；
+ * - 按角度顺序遍历半边走，得到每个封闭面；
  * - 合并同一直线上的中间节点（例如一面长墙被 T 形节点分成两段）；
  * - 只保留简化后恰好 4 个角的封闭面，其他形状（L 形等）交给用户手动标注；
- * - 每个边按墙体厚度向内偏移 half-thickness，面积按墙体内边线净面积计算。
+ * - 房间多边形直接使用标注墙中心线角点，面积和周长按该标注多边形计算，不移动轮廓。
  */
 export function detectQuadRooms(
   nodes: AnnotationNode[],
@@ -36,10 +39,11 @@ export function detectQuadRooms(
   options: RoomDetectionOptions = {},
 ): DetectedRoom[] {
   const minAreaM2 = options.minAreaM2 ?? 2
+  const snapToleranceMm = Math.max(0, options.snapToleranceMm ?? 150)
   if (nodes.length < 4 || walls.length < 4) {
     return []
   }
-  const graph = planarizeGraph(nodes, walls)
+  const graph = planarizeGraph(nodes, walls, snapToleranceMm)
   if (graph.nodes.length < 4 || graph.walls.length < 4) {
     return []
   }
@@ -119,16 +123,13 @@ export function detectQuadRooms(
         continue
       }
 
-      const centerPoints = edges.map((edge) => ({ x: edge.from.x, y: edge.from.y }))
-      if (!isSimplePolygon(centerPoints)) {
+      const points = edges.map((edge) => ({
+        x: round(edge.from.x, 1),
+        y: round(edge.from.y, 1),
+      }))
+      if (!isSimplePolygon(points)) {
         continue
       }
-
-      const inner = offsetInward(edges)
-      const points =
-        inner && isSimplePolygon(inner) && polygonAreaM2(inner) < polygonAreaM2(centerPoints)
-          ? inner.map((point) => ({ x: round(point.x, 1), y: round(point.y, 1) }))
-          : centerPoints
 
       const areaM2 = roundPolygonArea(points)
       if (!Number.isFinite(areaM2) || areaM2 < minAreaM2) {
@@ -367,6 +368,7 @@ interface RawSegment {
 function planarizeGraph(
   nodes: AnnotationNode[],
   walls: AnnotationWall[],
+  snapToleranceMm: number,
 ): { nodes: AnnotationNode[]; walls: AnnotationWall[] } {
   const nodeMap = new Map(nodes.map((node) => [node.id, node]))
   const segments: RawSegment[] = []
@@ -438,13 +440,80 @@ function planarizeGraph(
     }
   }
 
+  // 容差连接：标注中常见墙端离另一面墙/另一个端点差几十到一百多毫米的情况，
+  // 按与 Pascal 校验一致的容差补一段连接墙，避免明明视觉闭合却识别不到房间。
+  const connectorSegments: RawSegment[] = []
+  if (snapToleranceMm > 0) {
+    const minimumGap = 5
+    for (let i = 0; i < segments.length; i += 1) {
+      const segment = segments[i]
+      const endpoints: RoomPoint[] = [
+        { x: segment.ax, y: segment.ay },
+        { x: segment.bx, y: segment.by },
+      ]
+      for (const endpoint of endpoints) {
+        for (let j = 0; j < segments.length; j += 1) {
+          if (j === i) {
+            continue
+          }
+          const target = segments[j]
+          const projection = projectPointOnSegment(endpoint, target)
+          if (!projection) {
+            continue
+          }
+          if (projection.distance > minimumGap && projection.distance <= snapToleranceMm) {
+            splits[j].push(projection.point)
+            connectorSegments.push({
+              ax: endpoint.x,
+              ay: endpoint.y,
+              bx: projection.point.x,
+              by: projection.point.y,
+              thickness: segment.thickness,
+            })
+          }
+        }
+        for (let j = i + 1; j < segments.length; j += 1) {
+          const target = segments[j]
+          const otherEndpoints: RoomPoint[] = [
+            { x: target.ax, y: target.ay },
+            { x: target.bx, y: target.by },
+          ]
+          for (const other of otherEndpoints) {
+            const gap = Math.hypot(endpoint.x - other.x, endpoint.y - other.y)
+            if (gap > minimumGap && gap <= snapToleranceMm) {
+              connectorSegments.push({
+                ax: endpoint.x,
+                ay: endpoint.y,
+                bx: other.x,
+                by: other.y,
+                thickness: Math.max(segment.thickness, target.thickness),
+              })
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const allSegments = [...segments, ...connectorSegments]
+  const allSplits: RoomPoint[][] = [
+    ...splits,
+    ...connectorSegments.map((segment) => [
+      { x: segment.ax, y: segment.ay },
+      { x: segment.bx, y: segment.by },
+    ]),
+  ]
+
   const edgeMap = new Map<string, { a: string; b: string; thickness: number }>()
-  for (let index = 0; index < segments.length; index += 1) {
-    const segment = segments[index]
+  for (let index = 0; index < allSegments.length; index += 1) {
+    const segment = allSegments[index]
     const dx = segment.bx - segment.ax
     const dy = segment.by - segment.ay
     const lengthSquared = dx * dx + dy * dy
-    const sorted = splits[index]
+    if (lengthSquared < 1e-9) {
+      continue
+    }
+    const sorted = allSplits[index]
       .map((point) => ({
         point,
         t: ((point.x - segment.ax) * dx + (point.y - segment.ay) * dy) / lengthSquared,
@@ -641,47 +710,29 @@ function sameDirection(
   return Math.abs(cross) <= tolerance && dot > 0
 }
 
-function offsetInward(edges: FaceEdge[]): RoomPoint[] | null {
-  const lines = edges.map((edge) => {
-    const dx = edge.to.x - edge.from.x
-    const dy = edge.to.y - edge.from.y
-    const length = Math.hypot(dx, dy)
-    if (length < 1e-6) {
-      return null
-    }
-    const half = edge.thickness / 2
-    // 面按逆时针方向遍历时，左法线指向房间内部。
-    const nx = (-dy / length) * half
-    const ny = (dx / length) * half
-    return {
-      origin: { x: edge.from.x + nx, y: edge.from.y + ny },
-      direction: { x: dx, y: dy },
-    }
-  })
-  if (lines.some((line) => !line)) {
+function projectPointOnSegment(
+  point: RoomPoint,
+  segment: RawSegment,
+): { point: RoomPoint; distance: number; t: number } | null {
+  const dx = segment.bx - segment.ax
+  const dy = segment.by - segment.ay
+  const lengthSquared = dx * dx + dy * dy
+  if (lengthSquared < 1e-9) {
     return null
   }
-  const valid = lines as { origin: RoomPoint; direction: RoomPoint }[]
-  const points: RoomPoint[] = []
-  for (let index = 0; index < valid.length; index += 1) {
-    const previous = valid[(index - 1 + valid.length) % valid.length]
-    const current = valid[index]
-    const cross =
-      previous.direction.x * current.direction.y -
-      previous.direction.y * current.direction.x
-    if (Math.abs(cross) < 1e-9) {
-      return null
-    }
-    const diffX = current.origin.x - previous.origin.x
-    const diffY = current.origin.y - previous.origin.y
-    const t =
-      (diffX * current.direction.y - diffY * current.direction.x) / cross
-    points.push({
-      x: previous.origin.x + previous.direction.x * t,
-      y: previous.origin.y + previous.direction.y * t,
-    })
+  const t = ((point.x - segment.ax) * dx + (point.y - segment.ay) * dy) / lengthSquared
+  if (t < 0 || t > 1) {
+    return null
   }
-  return points
+  const projected = {
+    x: segment.ax + t * dx,
+    y: segment.ay + t * dy,
+  }
+  return {
+    point: projected,
+    distance: Math.hypot(projected.x - point.x, projected.y - point.y),
+    t,
+  }
 }
 
 function addAdjacency(
