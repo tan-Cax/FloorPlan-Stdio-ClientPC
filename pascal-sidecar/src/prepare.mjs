@@ -210,6 +210,11 @@ async function main() {
     console.log = originalConsoleLog;
   }
   const { scene, report } = converted;
+  const annotation = JSON.parse(fs.readFileSync(annotationFile, 'utf8'));
+  const renamedZones = applyAnnotationRoomNames(annotation, scene);
+  if (renamedZones > 0) {
+    log(`同步房间名称：${renamedZones} 个`);
+  }
 
   const sceneJson = JSON.stringify(scene, null, 2);
   const projectHash = createHash('sha256')
@@ -225,7 +230,6 @@ async function main() {
     types[node.type] = (types[node.type] ?? 0) + 1;
   }
 
-  const annotation = JSON.parse(fs.readFileSync(annotationFile, 'utf8'));
   const validation = validateScene(annotation, scene);
   log(
     `校验：${validation.ok ? '通过' : '失败'}，房间 ${validation.metrics.rooms}，`
@@ -270,6 +274,101 @@ async function main() {
     conversionReport: report,
   };
   process.stdout.write(`${JSON.stringify(result)}\n`);
+}
+
+function applyAnnotationRoomNames(annotation, scene) {
+  const rooms = Array.isArray(annotation?.rooms) ? annotation.rooms : [];
+  const zones = Object.values(scene?.nodes ?? {}).filter(
+    (node) => node && node.type === 'zone' && Array.isArray(node.polygon) && node.polygon.length >= 3,
+  );
+  if (!rooms.length || !zones.length) {
+    return 0;
+  }
+
+  const candidates = rooms
+    .filter((room) => room && typeof room.name === 'string' && room.name.trim())
+    .map((room) => ({
+      id: String(room.id ?? ''),
+      name: room.name.trim(),
+      polygon: (Array.isArray(room.points) ? room.points : [])
+        .filter((point) => point && Number.isFinite(point.x) && Number.isFinite(point.y))
+        .map((point) => [point.x / 1000, point.y / 1000]),
+    }))
+    .filter((room) => room.polygon.length >= 3);
+  if (!candidates.length) {
+    return 0;
+  }
+
+  const used = new Set();
+  let renamed = 0;
+  for (const zone of zones) {
+    const centroid = polygonCentroid(zone.polygon);
+    let best = null;
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (const room of candidates) {
+      if (used.has(room.id)) {
+        continue;
+      }
+      const inside = pointInPolygon(centroid[0], centroid[1], room.polygon);
+      const roomCentroid = polygonCentroid(room.polygon);
+      const distance = Math.hypot(
+        roomCentroid[0] - centroid[0],
+        roomCentroid[1] - centroid[1],
+      );
+      if (!inside && distance > 1.0) {
+        continue;
+      }
+      // 优先包含区域中心点的房间；同类按中心距离最近匹配。
+      const score = distance + (inside ? 0 : 100);
+      if (score < bestScore) {
+        best = room;
+        bestScore = score;
+      }
+    }
+    if (!best) {
+      continue;
+    }
+    zone.name = best.name;
+    zone.metadata = { ...(zone.metadata ?? {}), annotationRoomId: best.id };
+    used.add(best.id);
+    renamed += 1;
+  }
+  return renamed;
+}
+
+function polygonCentroid(polygon) {
+  let doubleArea = 0;
+  let cx = 0;
+  let cy = 0;
+  for (let index = 0; index < polygon.length; index += 1) {
+    const [x1, y1] = polygon[index];
+    const [x2, y2] = polygon[(index + 1) % polygon.length];
+    const cross = x1 * y2 - x2 * y1;
+    doubleArea += cross;
+    cx += (x1 + x2) * cross;
+    cy += (y1 + y2) * cross;
+  }
+  if (Math.abs(doubleArea) < 1e-9) {
+    const count = polygon.length || 1;
+    return [
+      polygon.reduce((sum, point) => sum + point[0], 0) / count,
+      polygon.reduce((sum, point) => sum + point[1], 0) / count,
+    ];
+  }
+  return [cx / (3 * doubleArea), cy / (3 * doubleArea)];
+}
+
+function pointInPolygon(x, y, polygon) {
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i, i += 1) {
+    const [xi, yi] = polygon[i];
+    const [xj, yj] = polygon[j];
+    const crosses = yi > y !== yj > y;
+    if (crosses && x < ((xj - xi) * (y - yi)) / (yj - yi || 1e-12) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
 }
 
 main().catch((error) => {
