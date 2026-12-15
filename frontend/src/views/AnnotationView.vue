@@ -346,7 +346,7 @@ function fitStage() {
     return
   }
 
-  const scale = Math.min(width / imageWidth, height / imageHeight) * 0.94
+  const scale = Math.min(width / imageWidth, height / imageHeight) * 0.96
   const nextScale = clamp(scale, 0.05, 5)
   stage.scale({ x: nextScale, y: nextScale })
   stage.position({
@@ -2852,9 +2852,10 @@ function clamp(value: number, min: number, max: number): number {
 
 <style scoped>
 .annotate-page {
-  min-height: 100vh;
+  height: 100vh;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   background: #e2e8f0;
 }
 
@@ -2870,13 +2871,14 @@ function clamp(value: number, min: number, max: number): number {
   flex: 1;
   display: flex;
   min-height: 0;
-  height: calc(100vh - 60px);
+  overflow: hidden;
 }
 
 .canvas-area {
   position: relative;
   flex: 1;
   min-width: 0;
+  min-height: 0;
   overflow: hidden;
   background: #e2e8f0;
 }
@@ -2943,6 +2945,7 @@ function clamp(value: number, min: number, max: number): number {
 .sidebar {
   width: 310px;
   flex-shrink: 0;
+  min-height: 0;
   overflow-y: auto;
   padding: 14px;
   background: #f8fafc;
