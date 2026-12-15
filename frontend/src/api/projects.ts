@@ -94,6 +94,7 @@ export interface AnnotationData {
 
 export interface PascalOpenResult {
   editorUrl: string
+  viewerUrl?: string
   clientProjectId: string
   pascalProjectId: string
   sceneFile: string

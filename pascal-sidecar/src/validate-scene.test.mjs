@@ -58,3 +58,46 @@ test('rejects a scene with no closed rooms', () => {
   assert.equal(result.ok, false);
   assert.ok(result.errors.some((error) => error.includes('闭合房间')));
 });
+
+test('requires hand-annotated rooms to be present in the Pascal scene', () => {
+  const withRoom = {
+    ...annotation,
+    rooms: [
+      {
+        id: 'manual-1',
+        name: '客厅',
+        source: 'manual',
+        points: [
+          { x: 0, y: 0 },
+          { x: 4000, y: 0 },
+          { x: 4000, y: 1500 },
+          { x: 2000, y: 1500 },
+          { x: 2000, y: 3000 },
+          { x: 0, y: 3000 },
+        ],
+      },
+    ],
+  };
+  const missing = validateScene(withRoom, sceneWithWalls());
+  assert.equal(missing.ok, false);
+  assert.ok(missing.errors.some((error) => error.includes('客厅')));
+
+  const scene = sceneWithWalls();
+  scene.nodes.zone_manual = {
+    id: 'zone_manual',
+    type: 'zone',
+    parentId: 'level_1',
+    polygon: [
+      [0, 0],
+      [4, 0],
+      [4, 1.5],
+      [2, 1.5],
+      [2, 3],
+      [0, 3],
+    ],
+    metadata: { annotationRoomId: 'manual-1' },
+  };
+  const synced = validateScene(withRoom, scene);
+  assert.equal(synced.ok, true);
+  assert.equal(synced.metrics.rooms, 2);
+});

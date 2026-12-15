@@ -15,9 +15,10 @@ node src/prepare.mjs `
 脚本会：
 
 1. 用 `@pascal-app/ifc-converter` 把 IFC 转成 Pascal scene JSON；
-2. 通过 `@pascal-app/mcp` 创建 Pascal 项目并保存场景；
-3. 用 `@pascal-app/cli` 启动本地 Pascal Editor；
-4. 输出一行 JSON，包含 `editorUrl`、`pascalProjectId` 和节点统计。
+2. 按标注 `annotation.rooms`（自动 + 手动）生成全部房间 `zone`，替换墙环自动房间并关闭墙体自动分隔；
+3. 通过 `@pascal-app/mcp` 创建 Pascal 项目并保存场景，开启 `data/shares/<id>` 渲染查看标记；
+4. 用 `@pascal-app/cli` 启动本地 Pascal Editor；
+5. 输出一行 JSON，包含 `editorUrl`（灰模建模）、`viewerUrl`（`/embed/<id>?ui=0` 渲染效果）、`pascalProjectId` 和节点统计。
 
 ## 安装
 

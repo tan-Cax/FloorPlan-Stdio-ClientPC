@@ -54,8 +54,12 @@ const annotation = ref<AnnotationData>(emptyAnnotation())
 const loading = ref(true)
 const uploading = ref(false)
 const exportingIfc = ref(false)
-const openingPascal = ref(false)
-const pascalUrl = ref('')
+const openingPascal = ref<'editor' | 'render' | null>(null)
+const pascalMode = ref<'editor' | 'render'>('editor')
+const pascalUrls = ref({ editor: '', render: '' })
+const pascalUrl = computed(() =>
+  pascalMode.value === 'render' ? pascalUrls.value.render : pascalUrls.value.editor,
+)
 const pascalFrameKey = ref(0)
 const error = ref('')
 
@@ -95,6 +99,7 @@ const historyIndex = ref(-1)
 let saveTimer: number | undefined
 let savePromise: Promise<void> | null = null
 let saveQueued = false
+let storedRoomsMissing = false
 let noticeTimer: number | undefined
 
 const stageContainer = ref<HTMLDivElement | null>(null)
@@ -212,7 +217,11 @@ async function load() {
   try {
     project.value = await getProject(projectId.value)
     annotation.value = await getAnnotation(projectId.value)
+    const hadStoredRooms =
+      Array.isArray(annotation.value.rooms) && annotation.value.rooms.length > 0
     refreshAutoRooms()
+    storedRoomsMissing =
+      !hadStoredRooms && (annotation.value.rooms?.length ?? 0) > 0
     const storedReport = annotation.value.meta?.correction as CorrectionReport | undefined
     if (storedReport) {
       correctionReport.value = storedReport
@@ -1669,6 +1678,7 @@ async function handleFileChange(event: Event) {
     const updated = await uploadPlan(projectId.value, file)
     project.value = updated
     annotation.value = await getAnnotation(projectId.value)
+    storedRoomsMissing = false
     initHistory()
     if (updated.planUrl) {
       await reloadPlan(updated.planUrl)
@@ -1817,6 +1827,7 @@ function saveNow(): Promise<void> {
       }
       if (JSON.stringify(annotation.value) === snapshot) {
         saveState.value = 'saved'
+        storedRoomsMissing = false
         error.value = ''
       } else {
         saveState.value = 'unsaved'
@@ -1917,7 +1928,21 @@ async function exportIfc() {
   }
 }
 
-async function openPascal() {
+function pascalViewerUrl(editorUrl: string): string {
+  try {
+    const url = new URL(editorUrl)
+    const segments = url.pathname.split('/').filter(Boolean)
+    const pascalProjectId = segments[segments.length - 1] ?? ''
+    if (!pascalProjectId) {
+      return editorUrl
+    }
+    return `${url.origin}/embed/${encodeURIComponent(decodeURIComponent(pascalProjectId))}?ui=0`
+  } catch {
+    return editorUrl
+  }
+}
+
+async function openPascal(mode: 'editor' | 'render' = 'editor') {
   if (!project.value || openingPascal.value) {
     return
   }
@@ -1926,9 +1951,10 @@ async function openPascal() {
     return
   }
 
-  openingPascal.value = true
+  openingPascal.value = mode
   try {
-    if (saveState.value !== 'saved') {
+    // 标注房间（尤其是手动房间）需先落库，Pascal 才能按最新标注生成房间 zone。
+    if (saveState.value !== 'saved' || storedRoomsMissing) {
       await saveNow()
       if (saveState.value === 'error') {
         return
@@ -1936,23 +1962,35 @@ async function openPascal() {
     }
     const result = await openInPascal(projectId.value)
     error.value = ''
-    pascalUrl.value = result.editorUrl
+    pascalUrls.value = {
+      editor: result.editorUrl,
+      render: result.viewerUrl || pascalViewerUrl(result.editorUrl),
+    }
+    pascalMode.value = mode
     pascalFrameKey.value += 1
   } catch (e) {
     error.value = errorMessage(e)
   } finally {
-    openingPascal.value = false
+    openingPascal.value = null
   }
 }
 
 function closePascal() {
-  pascalUrl.value = ''
+  pascalUrls.value = { editor: '', render: '' }
 }
 
 function reloadPascal() {
   if (pascalUrl.value) {
     pascalFrameKey.value += 1
   }
+}
+
+function switchPascalMode(mode: 'editor' | 'render') {
+  if (!pascalUrls.value[mode] || pascalMode.value === mode) {
+    return
+  }
+  pascalMode.value = mode
+  pascalFrameKey.value += 1
 }
 
 function onKeyDown(event: KeyboardEvent) {
@@ -2349,15 +2387,26 @@ function clamp(value: number, min: number, max: number): number {
         >
           {{ exportingIfc ? '生成中...' : '导出 IFC' }}
         </button>
-        <button
-          class="pascal-button"
-          type="button"
-          :disabled="!project?.hasPlan || !annotation.walls.length || openingPascal"
-          title="把当前 IFC 转换为 Pascal 场景并在本页内打开 3D 编辑器"
-          @click="openPascal"
-        >
-          {{ openingPascal ? '启动中...' : 'Pascal 建模 / 渲染' }}
-        </button>
+        <div class="pascal-button-group">
+          <button
+            class="pascal-button"
+            type="button"
+            :disabled="!project?.hasPlan || !annotation.walls.length || !!openingPascal"
+            title="以灰模方式在页内打开 Pascal 建模编辑器"
+            @click="openPascal('editor')"
+          >
+            {{ openingPascal === 'editor' ? '启动中...' : 'Pascal 灰模' }}
+          </button>
+          <button
+            class="pascal-button pascal-render-button"
+            type="button"
+            :disabled="!project?.hasPlan || !annotation.walls.length || !!openingPascal"
+            title="在页内查看 Pascal 渲染效果（带环境光遮蔽的只读渲染视图）"
+            @click="openPascal('render')"
+          >
+            {{ openingPascal === 'render' ? '启动中...' : '渲染效果' }}
+          </button>
+        </div>
         <button class="save-button" type="button" :disabled="!project?.hasPlan || saveState === 'saving'" @click="saveNow">
           保存
         </button>
@@ -2828,7 +2877,25 @@ function clamp(value: number, min: number, max: number): number {
         <button class="pascal-toolbar-button" type="button" @click="closePascal">
           ← 返回标注
         </button>
-        <strong class="pascal-toolbar-title">Pascal 3D 建模 / 渲染</strong>
+        <strong class="pascal-toolbar-title">
+          {{ pascalMode === 'render' ? 'Pascal 渲染效果' : 'Pascal 灰模建模' }}
+        </strong>
+        <div class="pascal-mode-switch">
+          <button
+            type="button"
+            :class="{ active: pascalMode === 'editor' }"
+            @click="switchPascalMode('editor')"
+          >
+            灰模建模
+          </button>
+          <button
+            type="button"
+            :class="{ active: pascalMode === 'render' }"
+            @click="switchPascalMode('render')"
+          >
+            渲染效果
+          </button>
+        </div>
         <div class="pascal-toolbar-actions">
           <button class="pascal-toolbar-button" type="button" @click="reloadPascal">刷新</button>
           <a class="pascal-toolbar-button" :href="pascalUrl" target="_blank" rel="noopener">
@@ -2840,7 +2907,7 @@ function clamp(value: number, min: number, max: number): number {
         :key="pascalFrameKey"
         :src="pascalUrl"
         class="pascal-frame"
-        title="Pascal 3D 建模与渲染"
+        :title="pascalMode === 'render' ? 'Pascal 渲染效果' : 'Pascal 灰模建模'"
         allow="fullscreen; clipboard-write; pointer-lock"
       ></iframe>
     </div>
@@ -3293,19 +3360,36 @@ function clamp(value: number, min: number, max: number): number {
   cursor: not-allowed;
 }
 
+.pascal-button-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .pascal-button {
   border: 1px solid rgba(196, 181, 253, 0.5);
   background: rgba(109, 40, 217, 0.38);
   color: #ddd6fe;
   border-radius: 7px;
-  padding: 6px 11px;
+  padding: 6px 9px;
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .pascal-button:hover {
   background: rgba(109, 40, 217, 0.58);
+}
+
+.pascal-render-button {
+  border-color: rgba(125, 211, 252, 0.55);
+  background: rgba(3, 105, 161, 0.42);
+  color: #bae6fd;
+}
+
+.pascal-render-button:hover {
+  background: rgba(3, 105, 161, 0.65);
 }
 
 .pascal-button:disabled {
@@ -3441,6 +3525,36 @@ function clamp(value: number, min: number, max: number): number {
 .pascal-toolbar-title {
   flex: 1;
   font-size: 14px;
+}
+
+.pascal-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.8);
+}
+
+.pascal-mode-switch button {
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 10px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pascal-mode-switch button.active {
+  background: #6d28d9;
+  color: #fff;
+}
+
+.pascal-mode-switch button:last-child.active {
+  background: #0369a1;
 }
 
 .pascal-toolbar-actions {

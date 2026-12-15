@@ -46,6 +46,16 @@ function lerp(start, end, t) {
   ];
 }
 
+function polygonArea(points) {
+  let sum = 0;
+  for (let index = 0; index < points.length; index += 1) {
+    const [x1, y1] = points[index];
+    const [x2, y2] = points[(index + 1) % points.length];
+    sum += x1 * y2 - x2 * y1;
+  }
+  return sum / 2;
+}
+
 function dedupe(messages) {
   return [...new Set(messages)].slice(0, 20);
 }
@@ -189,6 +199,45 @@ export function validateScene(annotation, scene, options = {}) {
   const zones = sceneNodes.filter((node) => node.type === 'zone');
   if (zones.length === 0) {
     errors.push('Pascal 没有识别出闭合房间，墙体可能仍未闭合');
+  }
+
+  const annotationRooms = (Array.isArray(annotation?.rooms) ? annotation.rooms : [])
+    .map((room) => ({
+      id: String(room?.id ?? ''),
+      name:
+        typeof room?.name === 'string' && room.name.trim()
+          ? room.name.trim()
+          : '未命名房间',
+      points: Array.isArray(room?.points)
+        ? room.points.filter(
+            (point) =>
+              point && Number.isFinite(point.x) && Number.isFinite(point.y),
+          )
+        : [],
+    }))
+    .filter((room) => room.points.length >= 3);
+  if (annotationRooms.length > 0) {
+    for (const room of annotationRooms) {
+      const matched = zones.find(
+        (zone) => zone.metadata?.annotationRoomId === room.id,
+      );
+      if (!matched) {
+        errors.push(`标注房间「${room.name}」未同步到 Pascal 场景`);
+        continue;
+      }
+      const expectedArea = Math.abs(
+        polygonArea(room.points.map((point) => [point.x / 1000, point.y / 1000])),
+      );
+      const sceneArea = Array.isArray(matched.polygon)
+        ? Math.abs(polygonArea(matched.polygon))
+        : 0;
+      if (
+        expectedArea > 0 &&
+        Math.abs(sceneArea - expectedArea) > Math.max(0.2, expectedArea * 0.05)
+      ) {
+        errors.push(`Pascal 房间「${room.name}」面积与标注不一致`);
+      }
+    }
   }
 
   const slabs = sceneNodes.filter((node) => node.type === 'slab');
