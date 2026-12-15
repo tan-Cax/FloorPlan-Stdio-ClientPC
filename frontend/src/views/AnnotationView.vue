@@ -40,6 +40,12 @@ interface CalibrationDraft {
   realLengthMm: string
 }
 
+interface GuideCandidate {
+  wallId: string
+  distanceMm: number
+  onSegment: boolean
+}
+
 const route = useRoute()
 const projectId = computed(() => String(route.params.id))
 
@@ -79,7 +85,8 @@ const zoom = ref(1)
 const cursorPx = ref<Point2D | null>(null)
 const cursorText = ref('')
 const hoverSnapNodeId = ref<string | null>(null)
-const hoveredWallId = ref<string | null>(null)
+const activeGuides = ref<GuideCandidate[]>([])
+const guideSnap = ref<Point2D | null>(null)
 
 const history = ref<string[]>([])
 const historyIndex = ref(-1)
@@ -263,7 +270,8 @@ function initStage() {
   stage.on('mousemove', onMouseMove)
   stage.on('mouseleave', () => {
     hoverSnapNodeId.value = null
-    hoveredWallId.value = null
+    activeGuides.value = []
+    guideSnap.value = null
     renderOverlay()
   })
   stage.on('dblclick dbltap', () => {
@@ -399,12 +407,13 @@ function onStageClick() {
   }
 
   const mm = toMmPoint(point)
+  const drawMm = snapToGuideIntersection(mm) ?? mm
   if (mode.value === 'wall') {
-    addWallPoint(mm)
+    addWallPoint(drawMm)
   } else if (mode.value === 'door' || mode.value === 'window') {
     setOpeningStart(mm)
   } else if (mode.value === 'room') {
-    addRoomPoint(mm)
+    addRoomPoint(drawMm)
   } else if (mode.value === 'select') {
     selectedWallIds.value = []
     selectedOpeningId.value = null
@@ -440,33 +449,29 @@ function onMouseMove() {
     cursorPx.value = null
     cursorText.value = ''
     hoverSnapNodeId.value = null
-    hoveredWallId.value = null
+    activeGuides.value = []
+    guideSnap.value = null
     renderOverlay()
     return
   }
 
-  const previousHoveredWallId = hoveredWallId.value
   cursorPx.value = point
   if (calibrated.value) {
     const mm = toMmPoint(point)
-    cursorText.value = `${Math.round(mm.x)}, ${Math.round(mm.y)} mm`
+    const state = computeGuideState(mm)
+    activeGuides.value = state.guides
+    guideSnap.value = state.snap
     hoverSnapNodeId.value =
       mode.value === 'wall' || mode.value === 'room' ? findSnapNode(mm)?.id ?? null : null
-    hoveredWallId.value =
-      mode.value === 'calibrate' ? null : findNearestWall(mm)?.wall.id ?? null
+    cursorText.value = state.snap
+      ? `${Math.round(state.snap.x)}, ${Math.round(state.snap.y)} mm · 辅助线交点`
+      : `${Math.round(mm.x)}, ${Math.round(mm.y)} mm`
+    renderOverlay()
   } else {
     cursorText.value = `${Math.round(point.x)}, ${Math.round(point.y)} px`
     hoverSnapNodeId.value = null
-    hoveredWallId.value = null
-  }
-
-  if (
-    mode.value === 'wall' ||
-    mode.value === 'room' ||
-    hoveredWallId.value ||
-    previousHoveredWallId
-  ) {
-    renderOverlay()
+    activeGuides.value = []
+    guideSnap.value = null
   }
 }
 
@@ -893,48 +898,84 @@ function renderOverlay() {
     return
   }
   overlayLayer.destroyChildren()
+  const activeCursorPx = guideSnap.value ? mmToPxPoint(guideSnap.value) : cursorPx.value
 
-  if (calibrated.value && hoveredWallId.value) {
-    const wall = annotation.value.walls.find((item) => item.id === hoveredWallId.value)
-    const start = wall ? nodeById(wall.a) : undefined
-    const end = wall ? nodeById(wall.b) : undefined
-    if (wall && start && end) {
+  if (calibrated.value && activeGuides.value.length) {
+    const extend = Math.hypot(imagePixelWidth(), imagePixelHeight()) * 2
+    for (const guide of activeGuides.value) {
+      const wall = annotation.value.walls.find((item) => item.id === guide.wallId)
+      const start = wall ? nodeById(wall.a) : undefined
+      const end = wall ? nodeById(wall.b) : undefined
+      if (!wall || !start || !end) {
+        continue
+      }
       const p1 = mmToPxPoint(start)
       const p2 = mmToPxPoint(end)
       const dx = p2.x - p1.x
       const dy = p2.y - p1.y
       const length = Math.hypot(dx, dy)
-      if (length > 0.001) {
-        const ux = dx / length
-        const uy = dy / length
-        const extend = Math.hypot(imagePixelWidth(), imagePixelHeight()) * 2
-        // 悬停墙体的中心线向两端延长，作为绘制新墙体时的对齐辅助线
-        overlayLayer.add(
-          new Konva.Line({
-            points: [
-              p1.x - ux * extend,
-              p1.y - uy * extend,
-              p2.x + ux * extend,
-              p2.y + uy * extend,
-            ],
-            stroke: '#f59e0b',
-            strokeWidth: 1.5,
-            dash: [10, 6],
-            opacity: 0.95,
-            listening: false,
-          }),
-        )
-        overlayLayer.add(
-          new Konva.Line({
-            points: [p1.x, p1.y, p2.x, p2.y],
-            stroke: '#f59e0b',
-            strokeWidth: 2.5,
-            opacity: 0.85,
-            listening: false,
-          }),
-        )
+      if (length <= 0.001) {
+        continue
       }
+      const ux = dx / length
+      const uy = dy / length
+      // 光标位于墙体中心线或延长线上时，显示向两端延伸的对齐辅助线
+      overlayLayer.add(
+        new Konva.Line({
+          points: [
+            p1.x - ux * extend,
+            p1.y - uy * extend,
+            p2.x + ux * extend,
+            p2.y + uy * extend,
+          ],
+          stroke: '#f59e0b',
+          strokeWidth: guide.onSegment ? 1.8 : 1.4,
+          dash: [10, 6],
+          opacity: guide.onSegment ? 0.95 : 0.8,
+          listening: false,
+        }),
+      )
+      overlayLayer.add(
+        new Konva.Line({
+          points: [p1.x, p1.y, p2.x, p2.y],
+          stroke: '#f59e0b',
+          strokeWidth: guide.onSegment ? 2.5 : 1.8,
+          opacity: guide.onSegment ? 0.9 : 0.65,
+          listening: false,
+        }),
+      )
     }
+  }
+
+  if (calibrated.value && guideSnap.value) {
+    const snapPx = mmToPxPoint(guideSnap.value)
+    overlayLayer.add(
+      new Konva.Circle({
+        x: snapPx.x,
+        y: snapPx.y,
+        radius: 7,
+        fill: 'rgba(255,255,255,0.9)',
+        stroke: '#f59e0b',
+        strokeWidth: 2.5,
+        listening: false,
+      }),
+    )
+    overlayLayer.add(
+      new Konva.Line({
+        points: [snapPx.x - 11, snapPx.y, snapPx.x + 11, snapPx.y],
+        stroke: '#f59e0b',
+        strokeWidth: 1.5,
+        listening: false,
+      }),
+    )
+    overlayLayer.add(
+      new Konva.Line({
+        points: [snapPx.x, snapPx.y - 11, snapPx.x, snapPx.y + 11],
+        stroke: '#f59e0b',
+        strokeWidth: 1.5,
+        listening: false,
+      }),
+    )
   }
 
   if (calibrated.value) {
@@ -1029,11 +1070,11 @@ function renderOverlay() {
         }),
       )
     }
-    if (cursorPx.value) {
+    if (activeCursorPx) {
       const last = draftPoints[draftPoints.length - 1]
       overlayLayer.add(
         new Konva.Line({
-          points: [last.x, last.y, cursorPx.value.x, cursorPx.value.y],
+          points: [last.x, last.y, activeCursorPx.x, activeCursorPx.y],
           stroke: '#60a5fa',
           strokeWidth: 1.5,
           dash: [4, 4],
@@ -1056,11 +1097,11 @@ function renderOverlay() {
     }
   }
 
-  if (mode.value === 'wall' && lastNodeId && cursorPx.value) {
+  if (mode.value === 'wall' && lastNodeId && activeCursorPx) {
     const start = nodeById(lastNodeId)
     if (start) {
       const p1 = mmToPxPoint(start)
-      const p2 = cursorPx.value
+      const p2 = activeCursorPx
       overlayLayer.add(
         new Konva.Line({
           points: [p1.x, p1.y, p2.x, p2.y],
@@ -1112,6 +1153,8 @@ function setMode(next: Mode) {
   selectedOpeningId.value = null
   selectedRoomId.value = null
   roomDraft.value = []
+  activeGuides.value = []
+  guideSnap.value = null
   openingStart.value = null
   if (next === 'calibrate') {
     calibrationDraft.value = null
@@ -1904,6 +1947,116 @@ function wallExists(a: string, b: string): boolean {
       (wall.a === a && wall.b === b) ||
       (wall.a === b && wall.b === a),
   )
+}
+
+function computeGuideState(mm: Point2D): { guides: GuideCandidate[]; snap: Point2D | null } {
+  if (!calibrated.value || mode.value === 'calibrate') {
+    return { guides: [], snap: null }
+  }
+
+  const lineToleranceMm = guideToleranceMm(7)
+  const guides: GuideCandidate[] = []
+  for (const wall of annotation.value.walls) {
+    const start = nodeById(wall.a)
+    const end = nodeById(wall.b)
+    if (!start || !end) {
+      continue
+    }
+    const dx = end.x - start.x
+    const dy = end.y - start.y
+    const length = Math.hypot(dx, dy)
+    if (length < 0.001) {
+      continue
+    }
+    const cross = dx * (mm.y - start.y) - dy * (mm.x - start.x)
+    const distanceToLine = Math.abs(cross) / length
+    if (distanceToLine > lineToleranceMm) {
+      continue
+    }
+    const t = ((mm.x - start.x) * dx + (mm.y - start.y) * dy) / (length * length)
+    guides.push({
+      wallId: wall.id,
+      distanceMm: distanceToLine,
+      onSegment: t >= 0 && t <= 1,
+    })
+  }
+  guides.sort((first, second) => {
+    if (first.onSegment !== second.onSegment) {
+      return first.onSegment ? -1 : 1
+    }
+    return first.distanceMm - second.distanceMm
+  })
+  const active = guides.slice(0, 8)
+
+  let snap: Point2D | null = null
+  if ((mode.value === 'wall' || mode.value === 'room') && active.length >= 2) {
+    const snapToleranceMm = guideToleranceMm(11)
+    const maxX = imagePixelWidth() * mmPerPx.value
+    const maxY = imagePixelHeight() * mmPerPx.value
+    let bestDistance = Number.POSITIVE_INFINITY
+    for (let i = 0; i < active.length; i += 1) {
+      for (let j = i + 1; j < active.length; j += 1) {
+        const point = intersectGuideLines(active[i].wallId, active[j].wallId)
+        if (!point) {
+          continue
+        }
+        if (point.x < 0 || point.y < 0 || point.x > maxX || point.y > maxY) {
+          continue
+        }
+        const distance = Math.hypot(point.x - mm.x, point.y - mm.y)
+        if (distance <= snapToleranceMm && distance < bestDistance) {
+          bestDistance = distance
+          snap = point
+        }
+      }
+    }
+  }
+
+  return { guides: active, snap }
+}
+
+function guideToleranceMm(pixels: number): number {
+  const scale = Math.max(zoom.value, 0.08)
+  return (pixels * mmPerPx.value) / scale
+}
+
+function snapToGuideIntersection(mm: Point2D): Point2D | null {
+  if (mode.value !== 'wall' && mode.value !== 'room') {
+    return null
+  }
+  const state = computeGuideState(mm)
+  if (state.guides.length) {
+    activeGuides.value = state.guides
+  }
+  guideSnap.value = state.snap
+  return state.snap
+}
+
+function intersectGuideLines(firstWallId: string, secondWallId: string): Point2D | null {
+  const firstWall = annotation.value.walls.find((wall) => wall.id === firstWallId)
+  const secondWall = annotation.value.walls.find((wall) => wall.id === secondWallId)
+  if (!firstWall || !secondWall) {
+    return null
+  }
+  const a = nodeById(firstWall.a)
+  const b = nodeById(firstWall.b)
+  const c = nodeById(secondWall.a)
+  const d = nodeById(secondWall.b)
+  if (!a || !b || !c || !d) {
+    return null
+  }
+  const r = { x: b.x - a.x, y: b.y - a.y }
+  const s = { x: d.x - c.x, y: d.y - c.y }
+  const cross = r.x * s.y - r.y * s.x
+  if (Math.abs(cross) < 1e-6) {
+    return null
+  }
+  const qp = { x: c.x - a.x, y: c.y - a.y }
+  const t = (qp.x * s.y - qp.y * s.x) / cross
+  return {
+    x: a.x + r.x * t,
+    y: a.y + r.y * t,
+  }
 }
 
 function findNearestWall(mm: Point2D): { wall: AnnotationData['walls'][number]; t: number } | null {
