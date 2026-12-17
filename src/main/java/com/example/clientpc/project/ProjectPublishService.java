@@ -20,7 +20,13 @@ import org.springframework.web.client.RestClientResponseException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 
 @Service
 public class ProjectPublishService {
@@ -76,9 +82,16 @@ public class ProjectPublishService {
             parts.add("thumbnail", resourcePart(thumbnailPath, MediaType.IMAGE_PNG_VALUE));
         }
 
+        RenderArtifact renderArtifact = findRenderArtifact(projectId);
+        if (renderArtifact != null) {
+            parts.add("finalGlb", resourcePart(renderArtifact.file(), "model/gltf-binary"));
+            parts.add("renderHash", renderArtifact.renderHash());
+            parts.add("renderUpdatedAt", renderArtifact.generatedAt());
+        }
+
         try {
-            log.info("[ProjectPublish] publish-start projectId={} clientProjectId={}",
-                    projectId, project.id());
+            log.info("[ProjectPublish] publish-start projectId={} clientProjectId={} hasRender={}",
+                    projectId, project.id(), renderArtifact != null);
             ApiResponse<PublishedProject> response = serviceRestClient.post()
                     .uri("/api/projects/sync")
                     .header(HttpHeaders.COOKIE, "FPS_SESSION=" + token)
@@ -115,6 +128,62 @@ public class ProjectPublishService {
             log.error("[ProjectPublish] publish-failed projectId={}", projectId, ex);
             throw LocalApiException.serviceUnavailable("发布项目失败，请检查服务器日志");
         }
+    }
+
+    private RenderArtifact findRenderArtifact(String projectId) {
+        try {
+            Path dir = storage.projectDirectory(projectId);
+            Path glbFile = dir.resolve("final.glb");
+            if (!Files.isRegularFile(glbFile) || Files.size(glbFile) <= 0) {
+                return null;
+            }
+            String renderHash = null;
+            Long generatedAt = null;
+            Path metaFile = dir.resolve("render.meta.json");
+            if (Files.isRegularFile(metaFile)) {
+                try {
+                    JsonNode meta = objectMapper.readTree(Files.readString(metaFile, StandardCharsets.UTF_8));
+                    String hash = meta.path("renderHash").asText("");
+                    if (!hash.isBlank()) {
+                        renderHash = hash.trim();
+                    }
+                    if (meta.hasNonNull("generatedAt") && meta.path("generatedAt").canConvertToLong()) {
+                        generatedAt = meta.path("generatedAt").asLong();
+                    }
+                } catch (Exception ex) {
+                    log.warn("[ProjectPublish] render-meta-unreadable projectId={} error={}", projectId, ex.getMessage());
+                }
+            }
+            if (renderHash == null) {
+                renderHash = sha256(glbFile);
+            }
+            if (generatedAt == null) {
+                generatedAt = Files.getLastModifiedTime(glbFile).toMillis();
+            }
+            return new RenderArtifact(glbFile, renderHash, generatedAt);
+        } catch (IOException ex) {
+            log.warn("[ProjectPublish] render-artifact-skip projectId={} error={}", projectId, ex.getMessage());
+            return null;
+        }
+    }
+
+    private static String sha256(Path file) throws IOException {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            try (InputStream in = Files.newInputStream(file)) {
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = in.read(buffer)) > 0) {
+                    digest.update(buffer, 0, read);
+                }
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (java.security.NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 not available", ex);
+        }
+    }
+
+    private record RenderArtifact(Path file, String renderHash, long generatedAt) {
     }
 
     private HttpEntity<FileSystemResource> resourcePart(Path path, String contentType) {

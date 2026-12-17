@@ -5,6 +5,7 @@ import TopBar from '../components/TopBar.vue'
 import {
   createProject,
   deleteProject,
+  exportRenderGlb,
   listProjects,
   publishProject,
   renameProject,
@@ -19,6 +20,7 @@ const loading = ref(false)
 const error = ref('')
 const notice = ref('')
 const publishingId = ref('')
+const exportingRenderId = ref('')
 const showCreate = ref(false)
 const newName = ref('')
 const creating = ref(false)
@@ -83,11 +85,32 @@ async function publish(project: ProjectSummary) {
   notice.value = ''
   try {
     const published = await publishProject(project.id)
-    notice.value = `已发布到服务器：${published.name}`
+    notice.value = published.finalGlbUrl
+      ? `已发布到服务器（含 3D 渲染模型）：${published.name}`
+      : `已发布到服务器：${published.name}（尚未生成 3D 效果）`
   } catch (e) {
     error.value = errorMessage(e)
   } finally {
     publishingId.value = ''
+  }
+}
+
+async function generateRender(project: ProjectSummary) {
+  if (!project.hasPlan) {
+    error.value = '请先上传并标注户型图'
+    return
+  }
+  exportingRenderId.value = project.id
+  error.value = ''
+  notice.value = ''
+  try {
+    const status = await exportRenderGlb(project.id)
+    const kb = status.bytes ? Math.max(1, Math.round(status.bytes / 1024)) : 0
+    notice.value = `3D 效果已生成（${kb} KB），点击“发布到服务器”即可同步到手机端`
+  } catch (e) {
+    error.value = errorMessage(e)
+  } finally {
+    exportingRenderId.value = ''
   }
 }
 
@@ -161,6 +184,15 @@ onMounted(load)
                 @click="publish(project)"
               >
                 {{ publishingId === project.id ? '发布中...' : '发布到服务器' }}
+              </button>
+              <button
+                class="text-button"
+                type="button"
+                :disabled="!project.hasPlan || exportingRenderId === project.id"
+                title="从 Pascal 场景导出 GLB 渲染模型（需先在标注页打开过 Pascal 灰模/渲染效果）"
+                @click="generateRender(project)"
+              >
+                {{ exportingRenderId === project.id ? '生成中...' : '生成 3D 效果' }}
               </button>
               <button class="text-button" type="button" @click="rename(project)">重命名</button>
               <button class="text-button danger" type="button" @click="remove(project)">删除</button>

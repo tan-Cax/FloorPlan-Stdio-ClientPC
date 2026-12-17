@@ -119,6 +119,17 @@ export interface PublishedProject {
   createdAt: number
   updatedAt: number
   publishedAt: number | null
+  renderHash?: string | null
+  renderUpdatedAt?: number | null
+}
+
+export interface RenderStatus {
+  available: boolean
+  renderHash: string | null
+  bytes: number | null
+  generatedAt: number | null
+  pascalProjectId: string | null
+  stale: boolean
 }
 
 export async function listProjects(): Promise<ProjectSummary[]> {
@@ -230,6 +241,20 @@ export async function publishProject(id: string): Promise<PublishedProject> {
     `/projects/${id}/publish`,
     {},
     { timeout: 120000 },
+  )
+  return data.data
+}
+
+export async function getRenderStatus(id: string): Promise<RenderStatus> {
+  const { data } = await http.get<ApiResponse<RenderStatus>>(`/projects/${id}/render/status`)
+  return data.data
+}
+
+export async function exportRenderGlb(id: string): Promise<RenderStatus> {
+  const { data } = await http.post<ApiResponse<RenderStatus>>(
+    `/projects/${id}/render/export`,
+    {},
+    { timeout: 300000 },
   )
   return data.data
 }

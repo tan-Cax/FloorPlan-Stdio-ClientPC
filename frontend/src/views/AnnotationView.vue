@@ -6,8 +6,10 @@ import TopBar from '../components/TopBar.vue'
 import {
   downloadIfc,
   emptyAnnotation,
+  exportRenderGlb,
   getAnnotation,
   getProject,
+  getRenderStatus,
   openInPascal,
   saveAnnotation,
   saveCalibration,
@@ -17,6 +19,7 @@ import type {
   AnnotationData,
   AnnotationNode,
   ProjectDetail,
+  RenderStatus,
   RoomPoint,
 } from '../api/projects'
 import { correctAnnotation, stripMeta } from '../annotation/correction'
@@ -83,6 +86,8 @@ const openingDraft = ref({
   offsetMm: 0,
 })
 const correctionReport = ref<CorrectionReport | null>(null)
+const renderStatus = ref<RenderStatus | null>(null)
+const exportingRender = ref(false)
 const referenceAreaM2 = ref('')
 const calibrationDraft = ref<CalibrationDraft | null>(null)
 const saveState = ref<'saved' | 'unsaved' | 'saving' | 'error'>('saved')
@@ -231,6 +236,7 @@ async function load() {
     }
     initHistory()
     mode.value = project.value.calibration ? 'select' : 'calibrate'
+    void refreshRenderStatus()
   } catch (e) {
     error.value = errorMessage(e)
   } finally {
@@ -1968,6 +1974,7 @@ async function openPascal(mode: 'editor' | 'render' = 'editor') {
     }
     pascalMode.value = mode
     pascalFrameKey.value += 1
+    void refreshRenderStatus()
   } catch (e) {
     error.value = errorMessage(e)
   } finally {
@@ -1991,6 +1998,42 @@ function switchPascalMode(mode: 'editor' | 'render') {
   }
   pascalMode.value = mode
   pascalFrameKey.value += 1
+}
+
+async function refreshRenderStatus() {
+  if (!project.value?.hasPlan) {
+    renderStatus.value = null
+    return
+  }
+  try {
+    renderStatus.value = await getRenderStatus(projectId.value)
+  } catch {
+    renderStatus.value = null
+  }
+}
+
+async function exportRender() {
+  if (!project.value || exportingRender.value) {
+    return
+  }
+  if (saveState.value !== 'saved' || storedRoomsMissing) {
+    await saveNow()
+    if (saveState.value === 'error') {
+      return
+    }
+  }
+  exportingRender.value = true
+  try {
+    const status = await exportRenderGlb(projectId.value)
+    renderStatus.value = status
+    error.value = ''
+    const kb = status.bytes ? Math.max(1, Math.round(status.bytes / 1024)) : 0
+    showNotice(`3D 效果已生成（${kb} KB），可在项目列表发布到服务器`)
+  } catch (e) {
+    error.value = errorMessage(e)
+  } finally {
+    exportingRender.value = false
+  }
 }
 
 function onKeyDown(event: KeyboardEvent) {
@@ -2662,6 +2705,36 @@ function clamp(value: number, min: number, max: number): number {
           <div class="stat-row"><span>比例</span><strong>{{ project.calibration.mmPerPx.toFixed(3) }} mm/px</strong></div>
           <div class="stat-row"><span>真实长度</span><strong>{{ project.calibration.realLengthMm }} mm</strong></div>
           <button class="text-button" type="button" @click="startCalibration">重新定标</button>
+        </section>
+
+        <section v-if="project.hasPlan && annotation.walls.length" class="panel render-panel">
+          <h3>3D 效果（GLB）</h3>
+          <div class="stat-row">
+            <span>状态</span>
+            <strong>{{ renderStatus?.available ? '已生成' : '未生成' }}</strong>
+          </div>
+          <template v-if="renderStatus?.available">
+            <div class="stat-row">
+              <span>文件大小</span>
+              <strong>{{ Math.max(1, Math.round((renderStatus.bytes ?? 0) / 1024)) }} KB</strong>
+            </div>
+            <div class="stat-row">
+              <span>版本</span>
+              <strong>{{ renderStatus.renderHash?.slice(0, 8) }}</strong>
+            </div>
+            <p v-if="renderStatus.stale" class="bulk-hint">Pascal 场景已更新，建议重新生成后再发布。</p>
+          </template>
+          <p class="bulk-hint">
+            从当前 Pascal 场景导出 GLB；生成后在项目列表点击“发布到服务器”，Android 端“最终效果”即可实时查看 3D。
+          </p>
+          <button
+            class="primary-button full"
+            type="button"
+            :disabled="exportingRender"
+            @click="exportRender"
+          >
+            {{ exportingRender ? '生成中（约十余秒）...' : '生成 3D 效果' }}
+          </button>
         </section>
 
         <section v-if="selectedWalls.length" class="panel">
