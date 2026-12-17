@@ -26,6 +26,7 @@ export interface CorrectionIssue {
   entityId?: string
   before?: string
   after?: string
+  status?: 'pending' | 'accepted' | 'ignored'
 }
 
 export interface CorrectionReport {
@@ -133,11 +134,15 @@ export function correctAnnotation(
     }
   }
 
+  const finalizedIssues: CorrectionIssue[] = issues.map((issue) => ({
+    ...issue,
+    status: issue.status ?? 'pending',
+  }))
   const report: CorrectionReport = {
     appliedAt: new Date().toISOString(),
     applied,
     rounds: 1,
-    issues,
+    issues: finalizedIssues,
     options,
     roomsDetected: roomCheck.rooms,
   }

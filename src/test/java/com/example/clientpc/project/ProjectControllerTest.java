@@ -162,9 +162,9 @@ class ProjectControllerTest {
     void saveAnnotationDecodesUtf8BodyAndReturnsRevision() {
         String json = "{\"nodes\":[],\"walls\":[],\"openings\":[]}";
         byte[] body = json.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        when(projects.saveAnnotation("p1", json)).thenReturn(7);
+        when(projects.saveAnnotation("p1", json, null, null)).thenReturn(7);
 
-        ApiResponse<Map<String, Object>> response = controller.saveAnnotation("p1", body);
+        ApiResponse<Map<String, Object>> response = controller.saveAnnotation("p1", null, null, body);
 
         assertThat(response.message()).isEqualTo("标注已保存");
         assertThat(response.data()).containsEntry("revision", 7);

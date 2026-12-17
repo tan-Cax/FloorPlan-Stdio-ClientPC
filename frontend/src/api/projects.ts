@@ -63,6 +63,8 @@ export interface AnnotationOpening {
   sillMm: number
   source?: string
   sizeLocked?: boolean
+  hinge?: string
+  swingDirection?: string
 }
 
 export interface AnnotationMeta {
@@ -132,6 +134,17 @@ export interface RenderStatus {
   stale: boolean
 }
 
+export interface ProjectRevisionSummary {
+  id: number
+  revision: number
+  source: string
+  note: string
+  createdAt: number
+  wallCount: number
+  openingCount: number
+  roomCount: number
+}
+
 export async function listProjects(): Promise<ProjectSummary[]> {
   const { data } = await http.get<ApiResponse<ProjectSummary[]>>('/projects')
   return data.data
@@ -184,13 +197,78 @@ export async function getAnnotation(id: string): Promise<AnnotationData> {
 export async function saveAnnotation(
   id: string,
   annotation: AnnotationData,
+  source?: string,
+  note?: string,
 ): Promise<{ revision: number }> {
+  const params: Record<string, string> = {}
+  if (source) {
+    params.source = source
+  }
+  if (note) {
+    params.note = note
+  }
   const { data } = await http.put<ApiResponse<{ revision: number }>>(
     `/projects/${id}/annotation`,
     JSON.stringify(annotation),
-    { headers: { 'Content-Type': 'application/json' } },
+    { headers: { 'Content-Type': 'application/json' }, params },
   )
   return data.data
+}
+
+export async function listProjectRevisions(id: string): Promise<ProjectRevisionSummary[]> {
+  const { data } = await http.get<ApiResponse<ProjectRevisionSummary[]>>(
+    `/projects/${id}/revisions`,
+  )
+  return data.data
+}
+
+export async function restoreProjectRevision(
+  id: string,
+  revisionId: number,
+): Promise<ProjectDetail> {
+  const { data } = await http.post<ApiResponse<ProjectDetail>>(
+    `/projects/${id}/revisions/${revisionId}/restore`,
+    {},
+    { timeout: 30000 },
+  )
+  return data.data
+}
+
+export async function exportProjectJson(id: string, fallbackName: string): Promise<void> {
+  const response = await http.get<Blob>(`/projects/${id}/export/json`, {
+    responseType: 'blob',
+    timeout: 60000,
+  })
+  const fileName = parseDownloadFilename(response.headers['content-disposition']) ||
+    `${sanitizeFileName(fallbackName)}_annotations.json`
+  triggerDownload(response.data, fileName)
+}
+
+export async function importProjectJson(id: string, file: File): Promise<{ revision: number }> {
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error('导入 JSON 不能超过 5MB')
+  }
+  const text = await file.text()
+  const { data } = await http.post<ApiResponse<{ revision: number }>>(
+    `/projects/${id}/import/json`,
+    text,
+    {
+      headers: { 'Content-Type': 'application/json' },
+      transformRequest: [(value) => value],
+      timeout: 60000,
+    },
+  )
+  return data.data
+}
+
+export async function downloadRenderGlb(id: string, fallbackName: string): Promise<void> {
+  const response = await http.get<Blob>(`/projects/${id}/render/glb`, {
+    responseType: 'blob',
+    timeout: 120000,
+  })
+  const fileName = parseDownloadFilename(response.headers['content-disposition']) ||
+    `${sanitizeFileName(fallbackName)}_render.glb`
+  triggerDownload(response.data, fileName)
 }
 
 export async function downloadIfc(id: string, fallbackName: string): Promise<void> {
@@ -260,8 +338,35 @@ export async function exportRenderGlb(id: string): Promise<RenderStatus> {
 }
 
 function sanitizeFileName(name: string): string {
-  const safe = name.replace(/[\\/:*?"<>|\r\n]/g, '_').trim()
+  const safe = name.replace(/[\\/:*?"<>|\r\n]+/g, '_').trim()
   return safe || 'FloorPlan'
+}
+
+function parseDownloadFilename(header: string | undefined): string {
+  if (!header) {
+    return ''
+  }
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(header)
+  if (utf8?.[1]) {
+    try {
+      return decodeURIComponent(utf8[1]).replace(/^"|"$/g, '')
+    } catch {
+      return utf8[1]
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(header)
+  return plain?.[1] ?? ''
+}
+
+function triggerDownload(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = fileName
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500)
 }
 
 export function emptyAnnotation(): AnnotationData {

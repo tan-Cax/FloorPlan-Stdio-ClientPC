@@ -1,0 +1,1 @@
+import{a as e,i as t,x as n}from"./index-C38c8NLQ.js";function r(){return n(e)}function i(e){return n(t)}export{r as n,i as t};

@@ -3,6 +3,7 @@ package com.example.clientpc.project;
 import com.example.clientpc.project.dto.CalibrationRequest;
 import com.example.clientpc.project.dto.CreateProjectRequest;
 import com.example.clientpc.project.dto.ProjectDetailResponse;
+import com.example.clientpc.project.dto.ProjectRevisionSummary;
 import com.example.clientpc.project.dto.ProjectSummaryResponse;
 import com.example.clientpc.project.dto.RenameProjectRequest;
 import com.example.clientpc.project.dto.StoredFile;
@@ -29,6 +30,12 @@ public interface ProjectUseCase {
     String getAnnotation(String id);
 
     int saveAnnotation(String id, String annotationJson);
+
+    int saveAnnotation(String id, String annotationJson, String source, String note);
+
+    List<ProjectRevisionSummary> revisions(String id);
+
+    ProjectDetailResponse restoreRevision(String id, long revisionId);
 
     StoredFile planFile(String id);
 

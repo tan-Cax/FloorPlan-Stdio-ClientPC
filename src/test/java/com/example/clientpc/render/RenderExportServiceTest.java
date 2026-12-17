@@ -78,4 +78,25 @@ class RenderExportServiceTest {
         assertThat(regenerated.stale()).isFalse();
         assertThat(regenerated.renderHash()).isEqualTo("render-hash-2");
     }
+
+    @Test
+    void downloadGlbUsesProjectNameAndGeneratedTimestamp() throws Exception {
+        Files.write(projectDir.resolve("final.glb"), new byte[]{'g', 'l', 'T', 'F', 2, 0, 0, 0});
+        Files.writeString(projectDir.resolve("render.meta.json"), """
+                {"pascalProjectId":"fps-p1-a","renderHash":"hash","bytes":8,"generatedAt":1797478057546}
+                """);
+
+        RenderExportService.RenderDownload download = service.downloadGlb("p1");
+
+        assertThat(download.path()).isEqualTo(projectDir.resolve("final.glb"));
+        assertThat(download.fileName()).startsWith("我的家_render_").endsWith(".glb");
+        assertThat(download.fileName()).contains("20261217");
+    }
+
+    @Test
+    void downloadGlbRejectsMissingModel() {
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.downloadGlb("p1"))
+                .isInstanceOf(com.example.clientpc.common.LocalApiException.class)
+                .hasMessageContaining("尚未生成 3D 效果");
+    }
 }

@@ -144,6 +144,38 @@ public class ProjectRepository {
         );
     }
 
+    public void restoreSnapshot(
+            String id,
+            String annotationJson,
+            String calibrationMode,
+            Double p1x,
+            Double p1y,
+            Double p2x,
+            Double p2y,
+            Integer realLengthMm,
+            Double mmPerPx,
+            int revision,
+            long now
+    ) {
+        jdbc.update(
+                "UPDATE projects SET annotation_json = ?, revision = ?, updated_at = ?, " +
+                        "calibration_mode = ?, calibration_p1_x = ?, calibration_p1_y = ?, " +
+                        "calibration_p2_x = ?, calibration_p2_y = ?, " +
+                        "calibration_real_length_mm = ?, mm_per_px = ? WHERE id = ?",
+                annotationJson,
+                revision,
+                now,
+                calibrationMode,
+                p1x,
+                p1y,
+                p2x,
+                p2y,
+                realLengthMm,
+                mmPerPx,
+                id
+        );
+    }
+
     public void delete(String id) {
         jdbc.update("DELETE FROM projects WHERE id = ?", id);
     }

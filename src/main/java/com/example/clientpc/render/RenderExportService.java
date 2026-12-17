@@ -1,6 +1,7 @@
 package com.example.clientpc.render;
 
 import com.example.clientpc.common.LocalApiException;
+import com.example.clientpc.project.Project;
 import com.example.clientpc.project.ProjectRepository;
 import com.example.clientpc.project.ProjectStorage;
 import org.slf4j.Logger;
@@ -65,6 +66,47 @@ public class RenderExportService {
         requireProject(projectId);
         Path projectDir = storage.projectDirectory(projectId);
         return readStatus(projectDir);
+    }
+
+    public RenderDownload downloadGlb(String projectId) {
+        Project project = projects.findById(projectId)
+                .orElseThrow(() -> LocalApiException.notFound("项目不存在"));
+        Path glbFile = storage.projectDirectory(projectId).resolve("final.glb");
+        if (!Files.isRegularFile(glbFile)) {
+            throw LocalApiException.notFound("尚未生成 3D 效果，请先生成 3D 效果");
+        }
+        try {
+            long generatedAt = Files.getLastModifiedTime(glbFile).toMillis();
+            Path metaFile = storage.projectDirectory(projectId).resolve("render.meta.json");
+            if (Files.isRegularFile(metaFile)) {
+                try {
+                    JsonNode meta = objectMapper.readTree(Files.readString(metaFile, StandardCharsets.UTF_8));
+                    if (meta.hasNonNull("generatedAt") && meta.path("generatedAt").canConvertToLong()) {
+                        generatedAt = meta.path("generatedAt").asLong();
+                    }
+                } catch (Exception ignored) {
+                    // 使用文件时间兜底
+                }
+            }
+            String time = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
+                    .withZone(java.time.ZoneId.systemDefault())
+                    .format(java.time.Instant.ofEpochMilli(generatedAt));
+            String safeName = (project.name() == null ? "FloorPlan" : project.name())
+                    .trim()
+                    .replaceAll("[\\\\/:*?\"<>|\\s]+", "_");
+            if (safeName.isBlank()) {
+                safeName = "FloorPlan";
+            }
+            if (safeName.length() > 60) {
+                safeName = safeName.substring(0, 60);
+            }
+            return new RenderDownload(glbFile, safeName + "_render_" + time + ".glb");
+        } catch (IOException ex) {
+            throw LocalApiException.notFound("尚未生成 3D 效果，请先生成 3D 效果");
+        }
+    }
+
+    public record RenderDownload(Path path, String fileName) {
     }
 
     public RenderStatus exportGlb(String projectId) {

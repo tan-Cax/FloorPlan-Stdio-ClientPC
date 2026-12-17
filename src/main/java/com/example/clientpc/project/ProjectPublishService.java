@@ -82,6 +82,11 @@ public class ProjectPublishService {
             parts.add("thumbnail", resourcePart(thumbnailPath, MediaType.IMAGE_PNG_VALUE));
         }
 
+        String roomSummaryJson = roomSummaryJson(project);
+        if (roomSummaryJson != null) {
+            parts.add("roomSummaryJson", roomSummaryJson);
+        }
+
         RenderArtifact renderArtifact = findRenderArtifact(projectId);
         if (renderArtifact != null) {
             parts.add("finalGlb", resourcePart(renderArtifact.file(), "model/gltf-binary"));
@@ -127,6 +132,35 @@ public class ProjectPublishService {
         } catch (Exception ex) {
             log.error("[ProjectPublish] publish-failed projectId={}", projectId, ex);
             throw LocalApiException.serviceUnavailable("发布项目失败，请检查服务器日志");
+        }
+    }
+
+    private String roomSummaryJson(Project project) {
+        String annotationJson = project.annotationJson();
+        if (annotationJson == null || annotationJson.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode root = objectMapper.readTree(annotationJson);
+            JsonNode rooms = root.path("rooms");
+            java.util.List<java.util.Map<String, Object>> summary = new java.util.ArrayList<>();
+            if (rooms.isArray()) {
+                for (JsonNode room : rooms) {
+                    if (room == null || !room.isObject()) {
+                        continue;
+                    }
+                    java.util.Map<String, Object> item = new java.util.LinkedHashMap<>();
+                    item.put("name", room.path("name").asText("未命名房间"));
+                    item.put("source", room.path("source").asText("auto"));
+                    item.put("areaM2", room.path("areaM2").asDouble(0));
+                    item.put("perimeterMm", room.path("perimeterMm").asLong(0));
+                    summary.add(item);
+                }
+            }
+            return objectMapper.writeValueAsString(summary);
+        } catch (Exception ex) {
+            log.warn("[ProjectPublish] room-summary-skip projectId={} error={}", project.id(), ex.getMessage());
+            return null;
         }
     }
 

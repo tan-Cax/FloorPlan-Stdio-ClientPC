@@ -116,11 +116,28 @@ public class ProjectController {
     @PutMapping("/{id}/annotation")
     public ApiResponse<Map<String, Object>> saveAnnotation(
             @PathVariable String id,
+            @RequestParam(required = false) String source,
+            @RequestParam(required = false) String note,
             @RequestBody byte[] body
     ) {
         String annotationJson = new String(body, StandardCharsets.UTF_8);
-        int revision = projects.saveAnnotation(id, annotationJson);
+        int revision = projects.saveAnnotation(id, annotationJson, source, note);
         return ApiResponse.ok("标注已保存", Map.of("revision", revision));
+    }
+
+    @GetMapping("/{id}/revisions")
+    public ApiResponse<List<com.example.clientpc.project.dto.ProjectRevisionSummary>> revisions(
+            @PathVariable String id
+    ) {
+        return ApiResponse.ok(projects.revisions(id));
+    }
+
+    @PostMapping("/{id}/revisions/{revisionId}/restore")
+    public ApiResponse<ProjectDetailResponse> restoreRevision(
+            @PathVariable String id,
+            @PathVariable long revisionId
+    ) {
+        return ApiResponse.ok("已回滚到历史版本", projects.restoreRevision(id, revisionId));
     }
 
     @GetMapping("/{id}/ifc")

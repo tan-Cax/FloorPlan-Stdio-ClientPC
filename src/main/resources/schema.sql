@@ -36,3 +36,24 @@ CREATE TABLE IF NOT EXISTS projects (
 
 CREATE INDEX IF NOT EXISTS idx_projects_updated_at
     ON projects (updated_at);
+
+CREATE TABLE IF NOT EXISTS project_revisions (
+    id                          INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id                  TEXT    NOT NULL,
+    revision                    INTEGER NOT NULL,
+    source                      TEXT    NOT NULL DEFAULT 'save',
+    note                        TEXT,
+    annotation_json             TEXT    NOT NULL,
+    calibration_mode            TEXT,
+    calibration_p1_x            REAL,
+    calibration_p1_y            REAL,
+    calibration_p2_x            REAL,
+    calibration_p2_y            REAL,
+    calibration_real_length_mm  INTEGER,
+    mm_per_px                   REAL,
+    created_at                  INTEGER NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_revisions_project
+    ON project_revisions (project_id, revision);
