@@ -7,7 +7,7 @@
   "scripts": {
     "postinstall": "node scripts/fix-esm-imports.mjs",
     "prepare-scene": "node src/prepare.mjs",
-    "test": "node --test src/validate-scene.test.mjs"
+    "test": "node --test src/validate-scene.test.mjs src/ai-edit.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "2.4.0",

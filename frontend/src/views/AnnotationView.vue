@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import Konva from 'konva'
 import TopBar from '../components/TopBar.vue'
+import AiAssistantPanel from '../components/AiAssistantPanel.vue'
 import {
   downloadIfc,
   emptyAnnotation,
@@ -2012,6 +2013,10 @@ async function refreshRenderStatus() {
   }
 }
 
+function onAiSceneChanged() {
+  void refreshRenderStatus()
+}
+
 async function exportRender() {
   if (!project.value || exportingRender.value) {
     return
@@ -2038,6 +2043,12 @@ async function exportRender() {
 
 function onKeyDown(event: KeyboardEvent) {
   if (event.isComposing) {
+    return
+  }
+
+  const target = event.target as HTMLElement | null
+  // AI 助手等区域保留输入框原生快捷键（Ctrl+Z/Y/S、删除等）。
+  if (target && typeof target.closest === 'function' && target.closest('[data-native-shortcuts]')) {
     return
   }
 
@@ -2068,7 +2079,6 @@ function onKeyDown(event: KeyboardEvent) {
     return
   }
 
-  const target = event.target as HTMLElement | null
   if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
     return
   }
@@ -2984,6 +2994,8 @@ function clamp(value: number, min: number, max: number): number {
         allow="fullscreen; clipboard-write; pointer-lock"
       ></iframe>
     </div>
+
+    <AiAssistantPanel :project-id="projectId" @scene-changed="onAiSceneChanged" />
 
     <p v-if="error" class="toast error">{{ error }}</p>
     <p v-else-if="notice" class="toast success">{{ notice }}</p>

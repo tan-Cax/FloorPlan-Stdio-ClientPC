@@ -161,7 +161,9 @@ public class RenderExportService {
     }
 
     private RenderStatus readStatus(Path projectDir) {
-        String currentPascalProjectId = readPascalProjectId(projectDir.resolve("pascal.project.json"));
+        Path pascalStateFile = projectDir.resolve("pascal.project.json");
+        String currentPascalProjectId = readPascalProjectId(pascalStateFile);
+        long sceneModifiedAt = readSceneModifiedAt(pascalStateFile);
         Path glbFile = projectDir.resolve("final.glb");
         Path metaFile = projectDir.resolve("render.meta.json");
         boolean metaStale = false;
@@ -209,6 +211,9 @@ public class RenderExportService {
             if (generatedAt == null) {
                 generatedAt = Files.getLastModifiedTime(glbFile).toMillis();
             }
+            if (sceneModifiedAt > 0 && generatedAt < sceneModifiedAt) {
+                metaStale = true;
+            }
             return new RenderStatus(
                     true,
                     renderHash,
@@ -232,6 +237,19 @@ public class RenderExportService {
             return blankToNull(root.path("pascalProjectId").asText(null));
         } catch (Exception ex) {
             return null;
+        }
+    }
+
+    private long readSceneModifiedAt(Path stateFile) {
+        if (!Files.isRegularFile(stateFile)) {
+            return 0L;
+        }
+        try {
+            JsonNode root = objectMapper.readTree(Files.readString(stateFile, StandardCharsets.UTF_8));
+            JsonNode value = root.path("sceneModifiedAt");
+            return value.canConvertToLong() ? value.asLong(0L) : 0L;
+        } catch (Exception ex) {
+            return 0L;
         }
     }
 
